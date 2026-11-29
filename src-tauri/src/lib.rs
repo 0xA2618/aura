@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem};
 use notify::{Watcher, RecursiveMode, Event, EventKind};
 
@@ -3401,6 +3401,13 @@ pub fn run() {
                 let _ = tauri_plugin_opener::open_url("https://github.com/0xA2618/aura", None::<&str>);
             }
         })
+        .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             window_start_dragging,
             app_exit,
@@ -3449,8 +3456,27 @@ pub fn run() {
             memory_save,
             memory_delete_memo,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } = event
+            {
+                if !has_visible_windows {
+                    if let Some(window) = app_handle.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    } else if let Some(win_cfg) = app_handle.config().app.windows.first() {
+                        let _ = tauri::WebviewWindowBuilder::from_config(app_handle, win_cfg)
+                            .and_then(|builder| builder.build());
+                    }
+                }
+            }
+        });
 }
 
 // ----------------- Tests -----------------
