@@ -3318,7 +3318,82 @@ fn app_exit(app: tauri::AppHandle) {
 
 // ----------------- App Run Entrypoint -----------------
 
+/// 禁用 macOS 原生“长按字母弹出重音字符菜单”特性（ApplePressAndHoldEnabled），
+/// 确保在内置终端（Vim/Neovim `hjkl`）及 Monaco Vim 中长按按键可连续触发移动。
+#[cfg(target_os = "macos")]
+fn disable_macos_press_and_hold() {
+    use std::ffi::c_void;
+    use std::os::raw::c_char;
+
+    type CFStringRef = *const c_void;
+    type CFPropertyListRef = *const c_void;
+    type Boolean = u8;
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFBooleanFalse: CFPropertyListRef;
+        static kCFPreferencesCurrentApplication: CFStringRef;
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            c_str: *const c_char,
+            encoding: u32,
+        ) -> CFStringRef;
+        fn CFPreferencesGetAppBooleanValue(
+            key: CFStringRef,
+            application_id: CFStringRef,
+            key_exists_and_has_valid_format: *mut Boolean,
+        ) -> Boolean;
+        fn CFPreferencesSetAppValue(
+            key: CFStringRef,
+            value: CFPropertyListRef,
+            application_id: CFStringRef,
+        );
+        fn CFPreferencesAppSynchronize(application_id: CFStringRef) -> Boolean;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    unsafe {
+        let key = CFStringCreateWithCString(
+            std::ptr::null(),
+            b"ApplePressAndHoldEnabled\0".as_ptr() as *const c_char,
+            K_CF_STRING_ENCODING_UTF8,
+        );
+        if key.is_null() {
+            return;
+        }
+
+        let ensure_disabled_for = |app_id: CFStringRef| {
+            let mut exists: Boolean = 0;
+            let current = CFPreferencesGetAppBooleanValue(key, app_id, &mut exists);
+            if exists == 0 || current != 0 {
+                CFPreferencesSetAppValue(key, kCFBooleanFalse, app_id);
+                CFPreferencesAppSynchronize(app_id);
+            }
+        };
+
+        ensure_disabled_for(kCFPreferencesCurrentApplication);
+
+        // 同时写入正式 bundle identifier 域，确保 tauri dev 与打包后的 Aura.app 均生效
+        let bundle_id = CFStringCreateWithCString(
+            std::ptr::null(),
+            b"com.aura.ide\0".as_ptr() as *const c_char,
+            K_CF_STRING_ENCODING_UTF8,
+        );
+        if !bundle_id.is_null() {
+            ensure_disabled_for(bundle_id);
+            CFRelease(bundle_id);
+        }
+
+        CFRelease(key);
+    }
+}
+
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    disable_macos_press_and_hold();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::new())
