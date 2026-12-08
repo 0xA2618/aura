@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { TopBar } from './components/TopBar';
 import { Sidebar, AgentSessionItem } from './components/Sidebar';
 import { CodeEditor } from './components/CodeEditor';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { TerminalPane } from './components/TerminalPane';
 import { OpenCodeChat } from './components/OpenCodeChat';
 import { AcpSession } from './components/AcpSession';
@@ -19,6 +20,7 @@ import {
   GitCommit,
   PluginManifest,
   AcpConnStatus,
+  ContextSnapshot,
 } from './types';
 import {
   fetchDirectory,
@@ -49,7 +51,9 @@ import {
   getAcpConversationAgent,
   untrackAcpConversation,
   memoryDeleteMemo,
+  langIdFromName,
 } from './services/fileService';
+import { CommandRegistry } from './services/commandRegistry';
 import { Terminal, Bot, Plus, X, ChevronUp, ChevronDown, Check, Move, PanelLeftOpen, PanelLeftClose, Columns } from 'lucide-react';
 import { OpenCodeLogo, AntigravityLogo, AntigravityAcpLogo, CodexLogo, ClaudeLogo, GeminiLogo } from './components/AgentDropdownMenu';
 
@@ -503,7 +507,26 @@ export function App() {
   const [plugins, setPlugins] = useState<PluginManifest[]>(() => {
     try {
       const saved = localStorage.getItem('aura:installedPlugins');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed: PluginManifest[] = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          const savedById = new Map(parsed.map((p) => [p.id, p]));
+          // Merge defaultPlugins so newly added built-in plugins (e.g. aura.diff)
+          // and updated `contributes` schemas appear for existing users.
+          const mergedDefaults = defaultPlugins.map((dp) => {
+            const existing = savedById.get(dp.id);
+            if (!existing) return dp;
+            return {
+              ...dp,
+              ...existing,
+              contributes: dp.contributes ?? existing.contributes,
+            };
+          });
+          const defaultIds = new Set(defaultPlugins.map((dp) => dp.id));
+          const extraSaved = parsed.filter((p) => !defaultIds.has(p.id));
+          return [...mergedDefaults, ...extraSaved];
+        }
+      }
     } catch (e) {
       console.error(e);
     }
@@ -974,6 +997,13 @@ export function App() {
         return;
       }
 
+      // Command Palette (VSCode-style Cmd+Shift+P)
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'p' || e.key === 'P')) {
+        e.preventDefault();
+        setCommandPaletteOpen(true);
+        return;
+      }
+
       // ACP note: the ACP session's textarea is a normal DOM input and always
       // forwards Cmd/Ctrl+1..9 to the window listener below, so no extra handling needed here.
       if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key)) {
@@ -1207,6 +1237,188 @@ export function App() {
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(extTabId);
   };
+
+  // ---------- Command System (VSCode-style contributes.commands / menus) ----------
+  const registryRef = useRef<CommandRegistry | null>(null);
+  if (!registryRef.current) registryRef.current = new CommandRegistry();
+  const registry = registryRef.current;
+
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [compareAnchorFile, setCompareAnchorFile] = useState<FileItem | null>(null);
+  const compareAnchorRef = useRef<FileItem | null>(null);
+  compareAnchorRef.current = compareAnchorFile;
+  const [, setRegistryVersion] = useState(0);
+
+  const [contextSnapshot, setContextSnapshot] = useState<ContextSnapshot>({
+    explorerResourceIsFile: false,
+    explorerResourceIsFolder: false,
+    resourceLangId: '',
+    resourceExtname: '',
+    selectedFiles: 0,
+    canCompareSelected: false,
+    hasSelectedForCompare: false,
+    inDiffEditor: false,
+    activeEditorIsDiff: false,
+    activeTabIsExtension: false,
+  });
+
+  const effectiveContextSnapshot = useMemo<ContextSnapshot>(() => {
+    const currentTab = tabs.find((t) => t.id === activeTabId) || null;
+    const isActiveDiff = Boolean(currentTab && (currentTab.type === 'diff' || currentTab.isSplitDiff));
+    return {
+      ...contextSnapshot,
+      hasSelectedForCompare: Boolean(compareAnchorFile),
+      inDiffEditor: isActiveDiff,
+      activeEditorIsDiff: isActiveDiff,
+      activeTabIsExtension: currentTab?.type === 'extension',
+    };
+  }, [contextSnapshot, tabs, activeTabId, compareAnchorFile]);
+
+  const handleExecuteCommand = useCallback(
+    (commandId: string) => {
+      registry.execute(commandId, { snapshot: effectiveContextSnapshot }).catch((err) => {
+        showToast(err instanceof Error ? err.message : String(err));
+      });
+    },
+    [effectiveContextSnapshot, registry]
+  );
+
+  const handleSelectFileRef = useRef(handleSelectFile);
+  handleSelectFileRef.current = handleSelectFile;
+
+  // Built-in command contributions + host command handlers
+  useEffect(() => {
+    // Open With... (available from Command Palette; explorer/context shows installed plugin openers directly)
+    registry.registerContribution('aura', {
+      command: 'aura.openWith',
+      title: '$(eye) Open With...',
+      category: 'Open',
+      icon: 'Eye',
+      menus: {
+        commandPalette: [{ command: 'aura.openWith' }],
+      },
+    });
+
+    registry.registerHandler('mpe.openPreview', async (ctx) => {
+      const file = ctx.snapshot.targetFile;
+      if (!file || file.isDirectory) return;
+      await handleSelectFileRef.current(file, 'markdown-preview');
+    });
+
+    registry.registerHandler('markmap.openMindmap', async (ctx) => {
+      const file = ctx.snapshot.targetFile;
+      if (!file || file.isDirectory) return;
+      await handleSelectFileRef.current(file, 'markmap');
+    });
+
+    const openFilePairDiff = async (a: FileItem, b: FileItem): Promise<string> => {
+      const tabId = `diff-compare:${a.path}:${b.path}`;
+      const existing = tabsRef.current.find((t) => t.id === tabId);
+      if (existing) {
+        return existing.id;
+      }
+      const [contentA, contentB] = await Promise.all([
+        fetchFileContent(a.path).catch(() => ''),
+        fetchFileContent(b.path).catch(() => ''),
+      ]);
+      const newDiffTab: OpenTab = {
+        id: tabId,
+        name: `${a.name} ⟷ ${b.name}`,
+        path: b.path,
+        content: contentB,
+        language: langIdFromName(b.name),
+        type: 'diff',
+        diffOriginal: contentA,
+        diffModified: contentB,
+        diffViewMode: 'split',
+      };
+      setTabs((prev) => (prev.some((t) => t.id === tabId) ? prev : [...prev, newDiffTab]));
+      return newDiffTab.id;
+    };
+
+    registry.registerHandler('aura.diff.compareFiles', async (ctx) => {
+      const files = (ctx.snapshot.selectedFileList ?? []).filter((f) => !f.isDirectory);
+      if (files.length < 2) {
+        showToast('请先在文件树中选中至少两个文件 (Select two or more files in the explorer first)');
+        return;
+      }
+      const [base, ...others] = files;
+      let lastTabId: string | null = null;
+      for (const target of others) {
+        lastTabId = await openFilePairDiff(base, target);
+      }
+      if (lastTabId) setActiveTabId(lastTabId);
+      if (others.length === 1) {
+        showToast(`对比已打开: ${base.name} ⟷ ${others[0].name}`);
+      } else {
+        showToast(`已以 ${base.name} 为基准打开 ${others.length} 组对比`);
+      }
+    });
+
+    registry.registerHandler('aura.diff.selectForCompare', (ctx) => {
+      const file = ctx.snapshot.targetFile;
+      if (!file || file.isDirectory) {
+        showToast('请先在文件树中选择一个文件作为对比基准');
+        return;
+      }
+      setCompareAnchorFile(file);
+      showToast(`已选为对比基准: ${file.name}`);
+    });
+
+    registry.registerHandler('aura.diff.compareWithSelected', async (ctx) => {
+      const anchor = compareAnchorRef.current;
+      const target = ctx.snapshot.targetFile;
+      if (!anchor) {
+        showToast('请先右键选择一个文件点击 "Select for Compare"');
+        return;
+      }
+      if (!target || target.isDirectory) return;
+      if (anchor.path === target.path) {
+        showToast('不能与同一个文件进行对比');
+        return;
+      }
+      const tabId = await openFilePairDiff(anchor, target);
+      setActiveTabId(tabId);
+      showToast(`对比已打开: ${anchor.name} ⟷ ${target.name}`);
+    });
+
+    registry.registerHandler('aura.diff.compareWithHead', async (ctx) => {
+      const file = ctx.snapshot.targetFile;
+      if (!file || file.isDirectory) return;
+      const content = await fetchFileContent(file.path).catch(() => '');
+      const head = await fetchGitHeadContent(file.path, workspaceDir).catch(() => '');
+      const tabId = `diff-head:${file.path}`;
+      const existing = tabsRef.current.find((t) => t.id === tabId);
+      if (existing) {
+        setActiveTabId(existing.id);
+        return;
+      }
+      const newDiffTab: OpenTab = {
+        id: tabId,
+        name: `${file.name} (HEAD)`,
+        path: file.path,
+        content,
+        language: langIdFromName(file.name),
+        type: 'diff',
+        diffOriginal: head || '',
+        diffModified: content,
+        diffViewMode: 'split',
+      };
+      setTabs((prev) => [...prev, newDiffTab]);
+      setActiveTabId(newDiffTab.id);
+      showToast(`已与 Git HEAD 对比: ${file.name}`);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceDir]);
+
+  // Sync plugin-contributed commands whenever the plugin list changes (install / uninstall / toggle)
+  useEffect(() => {
+    plugins.forEach((p) => registry.unregisterPluginCommands(p.id));
+    plugins.forEach((p) => {
+      if (p.installed !== false && p.enabled) registry.registerPluginCommands(p);
+    });
+    setRegistryVersion((v) => v + 1);
+  }, [plugins, registry]);
 
   const handleCloseTab = (tabId: string) => {
     setTabs((prev) => {
@@ -2056,6 +2268,10 @@ export function App() {
           setIsAddAgentModalOpen(true);
         }}
             onOpenSettings={() => setIsSettingsOpen(true)}
+            registry={registry}
+            hasSelectedForCompare={Boolean(compareAnchorFile)}
+            onContextChange={setContextSnapshot}
+            onExecuteCommand={handleExecuteCommand}
           />
         </div>
 
@@ -2145,6 +2361,8 @@ export function App() {
               onOpenFileByPath={handleOpenFileByPath}
               isSidebarOpen={isSidebarOpen}
               onToggleSidebar={handleToggleSidebar}
+              registry={registry}
+              onExecuteCommand={handleExecuteCommand}
             />
           </div>
 
@@ -2189,6 +2407,15 @@ export function App() {
         isOpen={isQuickPickerOpen}
         onClose={() => setIsQuickPickerOpen(false)}
         onSelect={handleQuickPickSelect}
+      />
+
+      {/* Command Palette (Cmd+Shift+P) — VSCode-style command system */}
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        registry={registry}
+        snapshot={effectiveContextSnapshot}
+        onClose={() => setCommandPaletteOpen(false)}
+        onError={(message) => showToast(message)}
       />
 
       <SettingsModal

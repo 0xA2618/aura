@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { FileItem, GitCommit, PluginManifest } from '../types';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
+import { FileItem, GitCommit, PluginManifest, ContextSnapshot } from '../types';
+import { CommandRegistry } from '../services/commandRegistry';
 import {
   fetchDirectory,
   createFileSystemEntry,
@@ -11,6 +12,7 @@ import {
   getAcpConversations,
   fetchAcpTrackedSessions,
   trackAcpConversation,
+  langIdFromName,
   DetectedAgent,
 } from '../services/fileService';
 import {
@@ -51,6 +53,7 @@ import {
 } from 'lucide-react';
 import { PLUGIN_LOGOS } from '../services/pluginLogos';
 import { FileIcon } from './FileIcon';
+import { ContextMenuRenderer } from './ContextMenuRenderer';
 import { ClaudeIcon, CodexIcon, AntigravityIcon, AntigravityAcpIcon, OpenCodeIcon, AgentDropdownMenu } from './AgentDropdownMenu';
 import { computeVSCodeHistoryViewModels, HistoryItemViewModel, SWIMLANE_WIDTH, SWIMLANE_HEIGHT } from '../services/gitTopology';
 
@@ -101,6 +104,14 @@ interface SidebarProps {
   onOpenAddAgentModal?: (mode?: 'native' | 'acp') => void;
   onOpenSettings?: () => void;
   onSelectProject?: (projectDir: string) => void;
+  /** Command registry (built-in + plugin contributions). Optional for backwards compatibility. */
+  registry?: CommandRegistry;
+  /** Whether a file has been selected as the base for "Compare with Selected". */
+  hasSelectedForCompare?: boolean;
+  /** Report explorer context snapshot upward (used by the Command Palette). */
+  onContextChange?: (snapshot: ContextSnapshot) => void;
+  /** Execute a contributed command (host handles dispatch + error toast). */
+  onExecuteCommand?: (commandId: string) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -136,6 +147,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenAddAgentModal,
   onOpenSettings,
   onSelectProject,
+  registry,
+  hasSelectedForCompare = false,
+  onContextChange,
+  onExecuteCommand,
 }) => {
   const t = translations[lang];
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
@@ -510,8 +525,78 @@ export const Sidebar: React.FC<SidebarProps> = ({
     y: number;
     item: FileItem;
   } | null>(null);
+  const contextMenuElRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (!contextMenu) return;
+    const el = contextMenuElRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const pad = 8;
+    const x = Math.max(pad, Math.min(contextMenu.x, window.innerWidth - rect.width - pad));
+    let y = contextMenu.y;
+    if (y + rect.height > window.innerHeight - pad) {
+      // Flip upward if there is room above the cursor, otherwise clamp to bottom edge
+      y = contextMenu.y - rect.height >= pad
+        ? contextMenu.y - rect.height
+        : Math.max(pad, window.innerHeight - rect.height - pad);
+    }
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+    el.style.visibility = 'visible';
+  }, [contextMenu]);
 
   const [openWithModalItem, setOpenWithModalItem] = useState<FileItem | null>(null);
+
+  // ---------- Explorer context snapshot (feeds `when` clauses & the Command Palette) ----------
+  const contextMenuRef = useRef<{ x: number; y: number; item: FileItem } | null>(null);
+  contextMenuRef.current = contextMenu;
+
+  const explorerSnapshot = useMemo<ContextSnapshot>(() => {
+    const target = contextMenu?.item ?? selectedItem;
+    // Collect selected non-directory files from the entire tree (not just currently
+    // expanded folders) so collapsing a folder after selecting a file keeps it diff-able.
+    const selectedFiles: FileItem[] = [];
+    const collectSelected = (items: FileItem[]) => {
+      for (const it of items) {
+        if (!it.isDirectory && selectedPaths.has(it.path)) {
+          selectedFiles.push(it);
+        }
+        if (it.children?.length) {
+          collectSelected(it.children);
+        }
+      }
+    };
+    collectSelected(treeFiles);
+    return {
+      explorerResourceIsFile: Boolean(target) && !target!.isDirectory,
+      explorerResourceIsFolder: Boolean(target) && !!target!.isDirectory,
+      resourceLangId: target ? langIdFromName(target.name) : '',
+      resourceExtname: target ? `.${(target.name.split('.').pop() || '').toLowerCase()}` : '',
+      selectedFiles: selectedFiles.length,
+      canCompareSelected: selectedFiles.length >= 2,
+      hasSelectedForCompare,
+      inDiffEditor: false,
+      activeEditorIsDiff: false,
+      activeTabIsExtension: false,
+      targetFile: target ?? undefined,
+      selectedFileList: selectedFiles.length > 0 ? selectedFiles : undefined,
+    };
+  }, [contextMenu, selectedItem, selectedPaths, treeFiles, hasSelectedForCompare]);
+
+  // Report the explorer snapshot upward (used by the Command Palette `when` evaluation)
+  useEffect(() => {
+    onContextChange?.(explorerSnapshot);
+  }, [explorerSnapshot, onContextChange]);
+
+  // Register the built-in "Open With..." command handler (targets the right-clicked file)
+  useEffect(() => {
+    if (!registry) return;
+    registry.registerHandler('aura.openWith', () => {
+      const item = contextMenuRef.current?.item ?? explorerSnapshot.targetFile;
+      if (item) setOpenWithModalItem(item);
+    });
+  }, [registry, explorerSnapshot]);
 
   const [pluginSearchQuery, setPluginSearchQuery] = useState('');
   const [onlineResults, setOnlineResults] = useState<PluginManifest[]>([]);
@@ -625,6 +710,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setSelectedPaths(new Set());
     setSidebarProjectDir(null);
   }, [workspaceDir]);
+
+  // Clear multi-file selection when left-clicking anywhere outside file tree items and the explorer context menu
+  useEffect(() => {
+    if (selectedPaths.size <= 1) return;
+    const handleOutsideMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (
+        target.closest('[data-file-tree-item="true"]') ||
+        target.closest('[data-explorer-context-menu="true"]')
+      ) {
+        return;
+      }
+      setSelectedPaths(new Set());
+      setSelectedItem(null);
+    };
+    window.addEventListener('mousedown', handleOutsideMouseDown, true);
+    return () => window.removeEventListener('mousedown', handleOutsideMouseDown, true);
+  }, [selectedPaths.size]);
 
   useEffect(() => {
     // 窗口内已选择项目时，树由项目点击加载，跳过 App 全局 files 同步（避免覆盖窗口内选择）
@@ -1059,6 +1164,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div
                 draggable={!isRenaming}
                 data-aura-path={item.path}
+                data-file-tree-item="true"
                 onDragStart={(e) => {
                   (window as any).__AURA_DRAGGED_PATH__ = item.path;
                   e.dataTransfer.setData('text/plain', item.path);
@@ -2492,30 +2598,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* VS Code Style Right-Click Context Menu (Theme-Aware) */}
       {contextMenu && (
         <div
+          key={`${contextMenu.item.path}:${contextMenu.x}:${contextMenu.y}`}
+          ref={contextMenuElRef}
+          data-explorer-context-menu="true"
           style={{
             top: `${contextMenu.y}px`,
             left: `${contextMenu.x}px`,
+            visibility: 'hidden',
             backgroundColor: 'var(--aura-card-bg, #252526)',
             borderColor: 'var(--aura-border, #454545)',
             color: 'var(--aura-text, #cccccc)',
           }}
-          className="fixed z-50 w-56 border rounded-lg shadow-2xl py-1 text-xs select-none animate-in fade-in duration-75 divide-y divide-[var(--aura-border,#333333)]"
+          className="fixed z-50 min-w-[248px] max-w-[300px] w-max max-h-[calc(100vh-16px)] overflow-y-auto no-scrollbar border rounded-lg shadow-2xl py-1 text-xs select-none divide-y divide-[var(--aura-border,#333333)]"
           onClick={(e) => e.stopPropagation()}
         >
-          {/* For Markdown files, show Open With... */}
-          {contextMenu.item.name.toLowerCase().endsWith('.md') && (
-            <div className="py-0.5">
-              <div
-                onClick={() => {
-                  setOpenWithModalItem(contextMenu.item);
-                  setContextMenu(null);
-                }}
-                className="flex items-center justify-between px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer font-medium text-[var(--aura-text)] transition-colors"
-              >
-                <span>Open With...</span>
-                <span className="text-[10px] text-[var(--aura-text-muted)] font-mono">⌥O</span>
+          {/* Plugin / built-in command contributions (explorer/context location) */}
+          {registry ? (
+            <ContextMenuRenderer
+              location="explorer/context"
+              snapshot={explorerSnapshot}
+              registry={registry}
+              onExecute={(commandId) => {
+                setContextMenu(null);
+                onExecuteCommand?.(commandId);
+              }}
+            />
+          ) : (
+            contextMenu.item.name.toLowerCase().endsWith('.md') && (
+              <div className="py-0.5">
+                <div
+                  onClick={() => {
+                    setOpenWithModalItem(contextMenu.item);
+                    setContextMenu(null);
+                  }}
+                  className="flex items-center justify-between px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer font-medium text-[var(--aura-text)] transition-colors"
+                >
+                  <span>Open With...</span>
+                  <span className="text-[10px] text-[var(--aura-text-muted)] font-mono">⌥O</span>
+                </div>
               </div>
-            </div>
+            )
           )}
 
           <div className="py-0.5">

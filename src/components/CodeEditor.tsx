@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Editor, { DiffEditor, useMonaco } from '@monaco-editor/react';
-import { OpenTab, PluginManifest } from '../types';
-import { X, FileCode, Puzzle, Download, Star, ShieldCheck, CheckCircle2, ChevronDown, ChevronRight, ChevronLeft, ListTree, Code, Eye, Network, PanelRightClose, PanelRightOpen, GitCompare, Columns, Rows } from 'lucide-react';
+import { OpenTab, PluginManifest, ContextSnapshot } from '../types';
+import { X, FileCode, Puzzle, Download, Star, ShieldCheck, CheckCircle2, ChevronDown, ChevronRight, ChevronLeft, ListTree, Code, Eye, Network, PanelRightClose, PanelRightOpen, GitCompare, Columns, Rows, MoreHorizontal } from 'lucide-react';
 import { THEMES } from '../services/themeService';
 import { PLUGIN_LOGOS } from '../services/pluginLogos';
+import { CommandRegistry } from '../services/commandRegistry';
 import { MarkmapViewer } from './MarkmapViewer';
 import { MarkdownPreviewEnhanced } from './MarkdownPreviewEnhanced';
 import { FileIcon } from './FileIcon';
+import { ContextMenuRenderer } from './ContextMenuRenderer';
 import { fetchGitHeadContent } from '../services/fileService';
 
 interface CodeEditorProps {
@@ -28,6 +30,10 @@ interface CodeEditorProps {
   onOpenFileByPath?: (path: string, forceNormalEditor?: boolean) => void;
   isSidebarOpen?: boolean;
   onToggleSidebar?: () => void;
+  /** Command registry (built-in + plugin contributions). */
+  registry?: CommandRegistry;
+  /** Execute a contributed command (host handles dispatch + error toast). */
+  onExecuteCommand?: (commandId: string) => void;
 }
 
 const DEFAULT_EDITOR_FALLBACK = '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "PingFang SC", "Microsoft YaHei", monospace';
@@ -184,6 +190,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onOpenFileByPath,
   isSidebarOpen = true,
   onToggleSidebar,
+  registry,
+  onExecuteCommand,
 }) => {
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
@@ -215,6 +223,15 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const [diffViewMode, setDiffViewMode] = useState<'split' | 'unified'>('split');
   const [originalDiffText, setOriginalDiffText] = useState<string>('');
   const [diffStats, setDiffStats] = useState<{ added: number; modified: number; deleted: number }>({ added: 0, modified: 0, deleted: 0 });
+  const [editorMenuPos, setEditorMenuPos] = useState<{ x: number; y: number } | null>(null);
+
+  // Register built-in diff view toggle handler (invoked via the command system)
+  useEffect(() => {
+    if (!registry) return;
+    registry.registerHandler('aura.diff.toggleView', () => {
+      setDiffViewMode((m) => (m === 'split' ? 'unified' : 'split'));
+    });
+  }, [registry]);
   const initialFileSnapshotRef = useRef<Record<string, string>>({});
   const gitHeadContentRef = useRef<Record<string, string>>({});
   const editorDecorationsRef = useRef<any>(null);
@@ -449,9 +466,12 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   };
 
   useEffect(() => {
+    if (activeTab?.diffViewMode) {
+      setDiffViewMode(activeTab.diffViewMode);
+    }
     if (activeTab?.isSplitDiff) {
       setIsSplitDiff(true);
-      if (activeTab.diffOriginal !== undefined && activeTab.diffOriginal !== '') {
+      if (activeTab.diffOriginal !== undefined) {
         setOriginalDiffText(activeTab.diffOriginal);
       } else {
         handleOpenSplitDiff();
@@ -459,7 +479,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     } else {
       setIsSplitDiff(false);
     }
-  }, [activeTab?.id, activeTab?.isSplitDiff]);
+  }, [activeTab?.id, activeTab?.isSplitDiff, activeTab?.diffViewMode]);
 
   const handleToggleToc = () => {
     setIsTocVisible((prev) => {
@@ -1122,6 +1142,20 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             activeTab.path?.toLowerCase().endsWith('.markdown')
           );
 
+          const editorSnapshot: ContextSnapshot = {
+            explorerResourceIsFile: true,
+            explorerResourceIsFolder: false,
+            resourceLangId: activeTab.language || '',
+            resourceExtname: activeTab.path
+              ? `.${(activeTab.path.split('.').pop() || '').toLowerCase()}`
+              : '',
+            selectedFiles: 0,
+            canCompareSelected: false,
+            inDiffEditor: isDiffActive,
+            activeEditorIsDiff: isDiffActive,
+            activeTabIsExtension: false,
+          };
+
           return (
             <div className="flex-shrink-0 px-3 flex items-center relative z-50 gap-2">
               {isDiffActive ? (
@@ -1239,6 +1273,44 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                     </span>
                     <ChevronDown size={13} className="text-gray-400" />
                   </button>
+                </>
+              )}
+
+              {/* More Actions: editor/title command contributions */}
+              {registry && registry.getMenuItems('editor/title', editorSnapshot).length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                      const menuWidth = 224;
+                      const x = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
+                      setEditorMenuPos({ x, y: rect.bottom + 4 });
+                    }}
+                    style={{
+                      backgroundColor: 'var(--aura-card-bg)',
+                      borderColor: 'var(--aura-border)',
+                    }}
+                    className="flex items-center p-1.5 rounded border shadow-xs hover:border-[#007acc] transition-colors cursor-pointer"
+                    title="More Actions..."
+                  >
+                    <MoreHorizontal size={13} className="text-gray-400" />
+                  </button>
+                  {editorMenuPos && (
+                    <ContextMenuRenderer
+                      location="editor/title"
+                      embedded={false}
+                      x={editorMenuPos.x}
+                      y={editorMenuPos.y}
+                      snapshot={editorSnapshot}
+                      registry={registry}
+                      onExecute={(commandId) => {
+                        setEditorMenuPos(null);
+                        onExecuteCommand?.(commandId);
+                      }}
+                      onClose={() => setEditorMenuPos(null)}
+                    />
+                  )}
                 </>
               )}
 
@@ -1593,7 +1665,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                 height="100%"
                 theme={themeId}
                 language={activeTab.language}
-                original={(activeTab.type === 'diff' && activeTab.diffOriginal) ? activeTab.diffOriginal : originalDiffText}
+                original={(activeTab.type === 'diff' && activeTab.diffOriginal !== undefined) ? activeTab.diffOriginal : originalDiffText}
                 modified={activeTab.content}
                 onMount={handleDiffMount}
                 options={{
