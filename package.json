@@ -1,6 +1,6 @@
 {
   "name": "aura",
-  "version": "1.2.13-1205",
+  "version": "1.2.14",
   "description": "Aura IDE - Minimalist macOS Desktop Code Workspace powered by Rust & Monaco",
   "scripts": {
     "dev": "vite",
