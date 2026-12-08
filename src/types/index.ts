@@ -90,6 +90,77 @@ export interface PluginManifest {
   icon?: string;
   category?: string;
   installed?: boolean;
+  /** VSCode-style extension contribution points (commands / menus / keybindings) */
+  contributes?: PluginContributes;
+}
+
+// ----------------- VSCode-style Contribution Points -----------------
+
+/** A command declared by a plugin (or built into the host). */
+export interface CommandContribution {
+  /** Unique command id, e.g. "aura.diff.compareFiles". Plugins should prefix with their namespace. */
+  command: string;
+  /** Display title; supports "$(icon) Label" syntax, e.g. "$(git-compare) Compare Selected". */
+  title: string;
+  /** Category used for grouping in the Command Palette. */
+  category?: string;
+  /** Lucide icon name used in palette / menus, e.g. "GitCompare". */
+  icon?: string;
+  /** when-clause gating the command, e.g. "selectedFiles==2 && explorerResourceIsFile". */
+  enablement?: string;
+  /** Where the command shows up. Keys: commandPalette / explorer/context / editor/context / editor/title. */
+  menus?: {
+    commandPalette?: MenuItemPlacement[];
+    'explorer/context'?: MenuItemPlacement[];
+    'editor/context'?: MenuItemPlacement[];
+    'editor/title'?: MenuItemPlacement[];
+  };
+}
+
+/** One entry inside a menu location of a command contribution. */
+export interface MenuItemPlacement {
+  command: string;
+  /** Group with ordering, VSCode style: "navigation@1", "3_diff@2". Sorted by group then @order. */
+  group?: string;
+  /** when-clause for this placement specifically. */
+  when?: string;
+  /** Render as a secondary (muted) menu entry. */
+  alt?: boolean;
+}
+
+/** A keyboard shortcut binding declared by a plugin. */
+export interface KeybindingContribution {
+  command: string;
+  /** Human readable chord, e.g. "Cmd+Shift+D". */
+  key: string;
+  when?: string;
+}
+
+export interface PluginContributes {
+  commands?: CommandContribution[];
+  menus?: Record<string, MenuItemPlacement[]>;
+  keybindings?: KeybindingContribution[];
+}
+
+/** Runtime snapshot of context keys used by `when` clause evaluation. */
+export interface ContextSnapshot {
+  explorerResourceIsFile: boolean;
+  explorerResourceIsFolder: boolean;
+  resourceLangId: string;
+  resourceExtname: string;
+  /** Number of selected files in the explorer tree. */
+  selectedFiles: number;
+  /** True when two or more files are selected (diff-able). */
+  canCompareSelected: boolean;
+  /** True when a file has been marked via "Select for Compare". */
+  hasSelectedForCompare?: boolean;
+  inDiffEditor: boolean;
+  activeEditorIsDiff: boolean;
+  activeTabIsExtension: boolean;
+  /** Right-clicked explorer item (when available). */
+  targetFile?: FileItem;
+  /** Currently selected explorer items (when available). */
+  selectedFileList?: FileItem[];
 }
 
 // ----------------- ACP (Agent Client Protocol) Types -----------------

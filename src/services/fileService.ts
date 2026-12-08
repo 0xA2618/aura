@@ -6,6 +6,24 @@ export const isTauri =
   typeof window !== 'undefined' &&
   ('__TAURI_INTERNALS__' in window || '__TAURI__' in window || Boolean((window as any).__TAURI_INTERNALS__));
 
+/** Map a file name to a Monaco language id. */
+export function langIdFromName(name: string): string {
+  const fname = name.toLowerCase();
+  if (fname.endsWith('.ts') || fname.endsWith('.tsx')) return 'typescript';
+  if (fname.endsWith('.js') || fname.endsWith('.jsx') || fname.endsWith('.mjs') || fname.endsWith('.cjs')) return 'javascript';
+  if (fname.endsWith('.md') || fname.endsWith('.markdown')) return 'markdown';
+  if (fname.endsWith('.json') || fname.endsWith('.jsonc')) return 'json';
+  if (fname.endsWith('.css') || fname.endsWith('.scss') || fname.endsWith('.less')) return 'css';
+  if (fname.endsWith('.html') || fname.endsWith('.htm')) return 'html';
+  if (fname.endsWith('.py')) return 'python';
+  if (fname.endsWith('.rs')) return 'rust';
+  if (fname.endsWith('.go')) return 'go';
+  if (fname.endsWith('.lua')) return 'lua';
+  if (fname.endsWith('.yaml') || fname.endsWith('.yml')) return 'yaml';
+  if (fname.endsWith('.sh') || fname.endsWith('.zsh')) return 'shell';
+  return 'plaintext';
+}
+
 export const mockFiles: FileItem[] = [
   {
     name: 'src',
@@ -57,6 +75,27 @@ export const defaultPlugins: PluginManifest[] = [
     enabled: true,
     installed: true,
     category: 'Markdown',
+    contributes: {
+      commands: [
+        {
+          command: 'mpe.openPreview',
+          title: '$(eye) Open with Markdown Preview Enhanced',
+          category: 'Open',
+          icon: 'Eye',
+          enablement: 'explorerResourceIsFile && (resourceExtname==.md || resourceExtname==.markdown)',
+          menus: {
+            'explorer/context': [
+              {
+                command: 'mpe.openPreview',
+                group: '1_open@1',
+                when: 'explorerResourceIsFile && (resourceExtname==.md || resourceExtname==.markdown)',
+              },
+            ],
+            commandPalette: [{ command: 'mpe.openPreview' }],
+          },
+        },
+      ],
+    },
   },
   {
     id: 'markmap',
@@ -69,6 +108,27 @@ export const defaultPlugins: PluginManifest[] = [
     enabled: true,
     installed: true,
     category: 'Markdown',
+    contributes: {
+      commands: [
+        {
+          command: 'markmap.openMindmap',
+          title: '$(network) Open with Markmap Mind Map',
+          category: 'Open',
+          icon: 'Network',
+          enablement: 'explorerResourceIsFile && (resourceExtname==.md || resourceExtname==.markdown)',
+          menus: {
+            'explorer/context': [
+              {
+                command: 'markmap.openMindmap',
+                group: '1_open@2',
+                when: 'explorerResourceIsFile && (resourceExtname==.md || resourceExtname==.markdown)',
+              },
+            ],
+            commandPalette: [{ command: 'markmap.openMindmap' }],
+          },
+        },
+      ],
+    },
   },
   {
     id: 'sst.opencode',
@@ -237,6 +297,88 @@ export const defaultPlugins: PluginManifest[] = [
     enabled: false,
     installed: false,
     category: 'Themes',
+  },
+  {
+    id: 'aura.diff',
+    name: 'Diff',
+    publisher: 'Aura Team',
+    version: '1.0.0',
+    description: 'VSCode-style file comparison: select two or more files in the explorer to compare side-by-side, or select a base file to compare across folders.',
+    downloads: '—',
+    rating: 5.0,
+    enabled: true,
+    installed: true,
+    category: 'Diff',
+    // The host implements the handlers for these command ids; this plugin
+    // contributes the menu placements — enabling it surfaces the entries in the
+    // explorer right-click menu, editor title menu, and the Command Palette.
+    contributes: {
+      commands: [
+        {
+          command: 'aura.diff.compareFiles',
+          title: '$(git-compare) Compare Selected Files',
+          category: 'Diff',
+          icon: 'GitCompare',
+          enablement: 'canCompareSelected',
+          menus: {
+            'explorer/context': [
+              { command: 'aura.diff.compareFiles', group: 'navigation@1', when: 'canCompareSelected' },
+            ],
+            commandPalette: [{ command: 'aura.diff.compareFiles' }],
+          },
+        },
+        {
+          command: 'aura.diff.selectForCompare',
+          title: '$(git-compare) Select for Compare',
+          category: 'Diff',
+          icon: 'GitCompare',
+          enablement: 'explorerResourceIsFile',
+          menus: {
+            'explorer/context': [
+              { command: 'aura.diff.selectForCompare', group: 'navigation@2', when: 'explorerResourceIsFile' },
+            ],
+            commandPalette: [{ command: 'aura.diff.selectForCompare' }],
+          },
+        },
+        {
+          command: 'aura.diff.compareWithSelected',
+          title: '$(git-compare) Compare with Selected',
+          category: 'Diff',
+          icon: 'GitCompare',
+          enablement: 'explorerResourceIsFile && hasSelectedForCompare',
+          menus: {
+            'explorer/context': [
+              { command: 'aura.diff.compareWithSelected', group: 'navigation@3', when: 'explorerResourceIsFile && hasSelectedForCompare' },
+            ],
+            commandPalette: [{ command: 'aura.diff.compareWithSelected' }],
+          },
+        },
+        {
+          command: 'aura.diff.compareWithHead',
+          title: '$(file-diff) Compare File with Git HEAD',
+          category: 'Diff',
+          icon: 'FileDiff',
+          enablement: 'explorerResourceIsFile',
+          menus: {
+            'explorer/context': [
+              { command: 'aura.diff.compareWithHead', group: 'navigation@4', when: 'explorerResourceIsFile' },
+            ],
+            commandPalette: [{ command: 'aura.diff.compareWithHead' }],
+          },
+        },
+        {
+          command: 'aura.diff.toggleView',
+          title: '$(columns) Toggle Split / Unified Diff View',
+          category: 'Diff',
+          icon: 'Columns',
+          enablement: 'activeEditorIsDiff',
+          menus: {
+            'editor/title': [{ command: 'aura.diff.toggleView', group: 'navigation@1', when: 'activeEditorIsDiff' }],
+            commandPalette: [{ command: 'aura.diff.toggleView' }],
+          },
+        },
+      ],
+    },
   },
 ];
 
