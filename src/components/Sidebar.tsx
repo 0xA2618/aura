@@ -13,6 +13,7 @@ import {
   fetchAcpTrackedSessions,
   trackAcpConversation,
   langIdFromName,
+  watchWorkspaceFS,
   DetectedAgent,
 } from '../services/fileService';
 import {
@@ -644,16 +645,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [selectedCommitHash, workspaceDir]);
 
   // ---------- Unified directory tree helpers (方案B) ----------
-  // Merge a fetched directory listing into the existing tree at `path` (keeps unrelated subtrees untouched)
-  const setChildrenInTree = useCallback((items: FileItem[], path: string, children: FileItem[]): FileItem[] => {
-    return items.map((it) => {
-      if (!it.isDirectory) return it;
-      if (it.path === path) return { ...it, children };
-      if (it.children) return { ...it, children: setChildrenInTree(it.children, path, children) };
-      return it;
-    });
-  }, []);
-
   // Keep subtree children for directories that survive root refresh; fresh directories get no children yet
   const carryChildren = useCallback((prevTree: FileItem[], newItems: FileItem[]): FileItem[] => {
     return newItems.map((item) => {
@@ -662,6 +653,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return prev?.children ? { ...item, children: prev.children } : item;
     });
   }, []);
+
+  // Merge a fetched directory listing into the existing tree at `path` (keeps unrelated subtrees & nested children untouched)
+  const setChildrenInTree = useCallback((items: FileItem[], path: string, children: FileItem[]): FileItem[] => {
+    return items.map((it) => {
+      if (!it.isDirectory) return it;
+      if (it.path === path) return { ...it, children: carryChildren(it.children || [], children) };
+      if (it.children) return { ...it, children: setChildrenInTree(it.children, path, children) };
+      return it;
+    });
+  }, [carryChildren]);
 
   const findNodeInTree = (items: FileItem[], path: string): FileItem | undefined => {
     for (const it of items) {
@@ -674,24 +675,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return undefined;
   };
 
-  // Refetch the root listing plus ALL currently-open folders in parallel, then merge into one consistent tree
+  // Ensure window-local selected project directory is also watched by the Rust FS watcher
+  useEffect(() => {
+    if (sidebarProjectDir) {
+      void watchWorkspaceFS(sidebarProjectDir);
+    }
+  }, [sidebarProjectDir]);
+
+  // Refetch the root listing plus ALL currently-open folders in parallel, then merge shallow-to-deep
   const refreshTree = useCallback(async () => {
     const dir = sidebarProjectDir || workspaceDir;
-    const [rootItems, openList] = await Promise.all([
-      fetchDirectory(dir),
-      Promise.resolve(
-        Object.entries(openFoldersRef.current)
-          .filter(([, open]) => open)
-          .map(([p]) => p)
+    if (!dir) return;
+    const openList = Object.entries(openFoldersRef.current)
+      .filter(([, open]) => open)
+      .map(([p]) => p)
+      .sort((a, b) => a.split('/').length - b.split('/').length);
+
+    const [rootItems, openResults] = await Promise.all([
+      fetchDirectory(dir).catch(() => null),
+      Promise.all(
+        openList.map(async (p) => {
+          try {
+            const children = await fetchDirectory(p);
+            return { path: p, children, missing: false };
+          } catch {
+            return { path: p, children: null, missing: true };
+          }
+        })
       ),
     ]);
-    const openResults = await Promise.all(
-      openList.map(async (p) => [p, await fetchDirectory(p)] as const)
-    );
+
+    const missingPaths = openResults.filter((r) => r.missing).map((r) => r.path);
+    if (missingPaths.length > 0) {
+      setOpenFolders((prev) => {
+        const next = { ...prev };
+        for (const p of missingPaths) delete next[p];
+        return next;
+      });
+    }
+
     setTreeFiles((prev) => {
-      let merged = carryChildren(prev, rootItems);
-      for (const [p, children] of openResults) {
-        merged = setChildrenInTree(merged, p, children);
+      let merged = rootItems ? carryChildren(prev, rootItems) : prev;
+      for (const r of openResults) {
+        if (!r.missing && r.children) {
+          merged = setChildrenInTree(merged, r.path, r.children);
+        }
       }
       return merged;
     });
@@ -874,8 +902,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }
       }
     };
-    const handleFsChangedEvent = () => {
-      // Single refresh path: root + all open folders, fetched in parallel and merged atomically
+    const handleFsChangedEvent = (e: Event) => {
+      const changedPath = (e as CustomEvent<{ path?: string }>).detail?.path;
+      const activeDir = (sidebarProjectDir || workspaceDir || '').replace(/\/+$/, '');
+      const normalizedChanged = (changedPath || '').replace(/\/+$/, '');
+      if (normalizedChanged && activeDir && normalizedChanged !== activeDir) {
+        return;
+      }
+      // Single refresh path: root + all open folders, fetched in parallel and merged shallow-to-deep
       void refreshTree();
     };
     window.addEventListener('aura:focus-sidebar', handleFocusSidebarEvent);

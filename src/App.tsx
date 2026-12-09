@@ -661,9 +661,6 @@ export function App() {
       workspaceDirRef.current = dir;
       localStorage.setItem('aura:workspaceDir', dir);
     }
-    if (targetDir) {
-      watchWorkspaceFS(targetDir);
-    }
     const fileList = await fetchDirectory(targetDir || undefined);
     setFiles(fileList);
     const commitList = await fetchGitCommits(targetDir || undefined);
@@ -671,6 +668,13 @@ export function App() {
     const branch = await fetchCurrentBranch(targetDir || undefined);
     setGitBranch(branch);
   };
+
+  // Register filesystem watcher only when workspaceDir changes (never tear down on fs-changed / focus)
+  useEffect(() => {
+    if (workspaceDir) {
+      void watchWorkspaceFS(workspaceDir);
+    }
+  }, [workspaceDir]);
 
   const handleOpenWorkspaceDialog = async () => {
     const currentDir = workspaceDirRef.current || workspaceDir;
@@ -765,9 +769,13 @@ export function App() {
           unlistenMenuHelp = unlisten;
         });
 
-        listen('aura:fs-changed', () => {
-          loadWorkspace();
-          window.dispatchEvent(new CustomEvent('aura:fs-changed'));
+        listen<string | null>('aura:fs-changed', (event) => {
+          const changedRoot = typeof event.payload === 'string' ? event.payload : '';
+          const currentWs = workspaceDirRef.current || '';
+          if (!changedRoot || !currentWs || changedRoot === currentWs) {
+            loadWorkspace();
+          }
+          window.dispatchEvent(new CustomEvent('aura:fs-changed', { detail: { path: changedRoot } }));
         }).then((unlisten) => {
           unlistenFsChanged = unlisten;
         });
@@ -776,6 +784,7 @@ export function App() {
 
     const handleWindowFocus = () => {
       loadWorkspace();
+      window.dispatchEvent(new CustomEvent('aura:fs-changed'));
     };
     window.addEventListener('focus', handleWindowFocus);
     return () => {
