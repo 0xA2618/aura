@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
+import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { FileItem, GitCommit, PluginManifest, ContextSnapshot } from '../types';
 import { CommandRegistry } from '../services/commandRegistry';
 import {
@@ -2665,10 +2666,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     setOpenWithModalItem(contextMenu.item);
                     setContextMenu(null);
                   }}
-                  className="flex items-center justify-between px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer font-medium text-[var(--aura-text)] transition-colors"
+                  className="flex items-center px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer font-medium text-[var(--aura-text)] transition-colors"
                 >
                   <span>Open With...</span>
-                  <span className="text-[10px] text-[var(--aura-text-muted)] font-mono">⌥O</span>
                 </div>
               </div>
             )
@@ -2680,20 +2680,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 setContextMenu(null);
                 handleActionCreate(false);
               }}
-              className="flex items-center justify-between px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer transition-colors"
+              className="flex items-center px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer transition-colors"
             >
               <span>New File</span>
-              <span className="text-[10px] text-[var(--aura-text-muted)] font-mono">a</span>
             </div>
             <div
               onClick={() => {
                 setContextMenu(null);
                 handleActionCreate(true);
               }}
-              className="flex items-center justify-between px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer transition-colors"
+              className="flex items-center px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer transition-colors"
             >
               <span>New Folder</span>
-              <span className="text-[10px] text-[var(--aura-text-muted)] font-mono">/</span>
+            </div>
+          </div>
+
+          <div className="py-0.5">
+            <div
+              onClick={() => {
+                const targetPath = contextMenu.item.path;
+                setContextMenu(null);
+                void revealItemInDir(targetPath).catch((err) => {
+                  console.error('Failed to reveal in Finder:', err);
+                });
+              }}
+              className="flex items-center px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer transition-colors"
+            >
+              <span>Reveal in Finder</span>
             </div>
           </div>
 
@@ -2703,20 +2716,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 setContextMenu(null);
                 handleActionRename();
               }}
-              className="flex items-center justify-between px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer transition-colors"
+              className="flex items-center px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer transition-colors"
             >
               <span>Rename...</span>
-              <span className="text-[10px] text-[var(--aura-text-muted)] font-mono">Enter</span>
             </div>
             <div
               onClick={() => {
                 setContextMenu(null);
                 handleActionDelete();
               }}
-              className="flex items-center justify-between px-3 py-1.5 hover:bg-red-500/20 hover:text-red-500 cursor-pointer text-red-500 dark:text-red-400 transition-colors"
+              className="flex items-center px-3 py-1.5 hover:bg-red-500/20 hover:text-red-500 cursor-pointer text-red-500 dark:text-red-400 transition-colors"
             >
               <span>Delete</span>
-              <span className="text-[10px] text-inherit font-mono">d</span>
             </div>
           </div>
 
@@ -2726,10 +2737,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 setContextMenu(null);
                 copyPath(contextMenu.item.path, e);
               }}
-              className="flex items-center justify-between px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer transition-colors"
+              className="flex items-center px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer transition-colors"
             >
               <span>Copy Path</span>
-              <span className="text-[10px] text-[var(--aura-text-muted)] font-mono">Shift+Alt+C</span>
             </div>
             <div
               onClick={(e) => {
@@ -2737,10 +2747,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 const rel = contextMenu.item.path.replace(workspaceDir, '').replace(/^\//, '');
                 copyPath(rel, e);
               }}
-              className="flex items-center justify-between px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer transition-colors"
+              className="flex items-center px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer transition-colors"
             >
               <span>Copy Relative Path</span>
-              <span className="text-[10px] text-[var(--aura-text-muted)] font-mono">⌥⌘C</span>
             </div>
           </div>
         </div>
