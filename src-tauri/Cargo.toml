@@ -1,6 +1,6 @@
 [package]
 name = "aura"
-version = "1.2.14-1209"
+version = "1.2.14-1210"
 description = "Aura IDE - Minimalist macOS Desktop Code Workspace"
 authors = ["Yang"]
 edition = "2021"
