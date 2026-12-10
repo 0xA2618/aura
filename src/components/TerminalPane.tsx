@@ -44,6 +44,9 @@ export const TerminalPane = React.memo<TerminalPaneProps>(
     const terminalRef = useRef<HTMLDivElement>(null);
     const xtermInstance = useRef<Terminal | null>(null);
     const fitAddonRef = useRef<FitAddon | null>(null);
+    const atBottomRef = useRef<boolean>(true);
+    const lastUserScrollUpAtRef = useRef<number>(0);
+    const fitScrollTimersRef = useRef<number[]>([]);
     const [showScrollBottom, setShowScrollBottom] = useState(false);
     const [userTurns, setUserTurns] = useState<{ id: string; summary: string; fullText: string }[]>([]);
     const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
@@ -132,6 +135,7 @@ export const TerminalPane = React.memo<TerminalPaneProps>(
       if (vp) {
         vp.scrollTop = vp.scrollHeight;
       }
+      atBottomRef.current = true;
       setShowScrollBottom(false);
       xtermInstance.current?.focus();
     }, []);
@@ -141,8 +145,23 @@ export const TerminalPane = React.memo<TerminalPaneProps>(
       const w = terminalRef.current.clientWidth;
       const h = terminalRef.current.clientHeight;
       if (w > 20 && h > 20) {
+        const shouldStickBottom = atBottomRef.current;
         try {
           fitAddonRef.current.fit();
+          if (shouldStickBottom && xtermInstance.current) {
+            const stickBottom = () => {
+              if (atBottomRef.current && xtermInstance.current) {
+                xtermInstance.current.scrollToBottom();
+                setShowScrollBottom(false);
+              }
+            };
+            stickBottom();
+            fitScrollTimersRef.current.forEach((tid) => window.clearTimeout(tid));
+            fitScrollTimersRef.current = [];
+            requestAnimationFrame(stickBottom);
+            fitScrollTimersRef.current.push(window.setTimeout(stickBottom, 80));
+            fitScrollTimersRef.current.push(window.setTimeout(stickBottom, 180));
+          }
         } catch (e) {
           console.error('[Terminal safeFit error]', e);
         }
@@ -370,16 +389,27 @@ export const TerminalPane = React.memo<TerminalPaneProps>(
     fitAddonRef.current = fitAddon;
 
     const checkScrollBottom = () => {
+      let isAtBottom = true;
       const vp = terminalRef.current?.querySelector('.xterm-viewport') as HTMLElement | null;
       if (vp && vp.scrollHeight > vp.clientHeight) {
         const dist = vp.scrollHeight - vp.scrollTop - vp.clientHeight;
-        setShowScrollBottom(dist > 15);
-        return;
+        isAtBottom = dist <= 15;
+      } else if (term && term.buffer && term.buffer.active) {
+        const buf = term.buffer.active;
+        isAtBottom = buf.viewportY >= buf.baseY - 1;
       }
-      if (!term || !term.buffer || !term.buffer.active) return;
-      const buf = term.buffer.active;
-      const atBottom = buf.viewportY >= buf.baseY - 1;
-      setShowScrollBottom(!atBottom);
+
+      if (isAtBottom) {
+        atBottomRef.current = true;
+        setShowScrollBottom(false);
+      } else if (atBottomRef.current) {
+        if (Date.now() - lastUserScrollUpAtRef.current < 450) {
+          atBottomRef.current = false;
+          setShowScrollBottom(true);
+        }
+      } else {
+        setShowScrollBottom(true);
+      }
     };
 
     const scrollDisposer = term.onScroll(() => {
@@ -387,13 +417,17 @@ export const TerminalPane = React.memo<TerminalPaneProps>(
     });
 
     const writeParsedDisposer = term.onWriteParsed(() => {
+      if (atBottomRef.current) {
+        term.scrollToBottom();
+      }
       checkScrollBottom();
     });
 
     const termEl = terminalRef.current;
     let vpCleanup: (() => void) | null = null;
     if (termEl) {
-      const onWheel = () => {
+      const onWheel = (e: WheelEvent) => {
+        if (e.deltaY < 0) lastUserScrollUpAtRef.current = Date.now();
         requestAnimationFrame(checkScrollBottom);
       };
       termEl.addEventListener('wheel', onWheel, { passive: true });
@@ -401,9 +435,16 @@ export const TerminalPane = React.memo<TerminalPaneProps>(
         const vp = termEl.querySelector('.xterm-viewport') as HTMLElement | null;
         if (vp) {
           const onVpScroll = () => checkScrollBottom();
+          const onVpPointerDown = (e: PointerEvent) => {
+            if (e.clientX >= vp.getBoundingClientRect().right - 18) {
+              lastUserScrollUpAtRef.current = Date.now();
+            }
+          };
           vp.addEventListener('scroll', onVpScroll, { passive: true });
+          vp.addEventListener('pointerdown', onVpPointerDown, { passive: true });
           vpCleanup = () => {
             vp.removeEventListener('scroll', onVpScroll);
+            vp.removeEventListener('pointerdown', onVpPointerDown);
             termEl.removeEventListener('wheel', onWheel);
           };
         }
