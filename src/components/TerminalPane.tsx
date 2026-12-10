@@ -799,15 +799,17 @@ export const TerminalPane = React.memo<TerminalPaneProps>(
             }
           }
         }}
-        ref={terminalRef}
         style={{
           backgroundColor: 'var(--aura-dock-bg, #181818)',
           WebkitFontSmoothing: 'antialiased',
           MozOsxFontSmoothing: 'grayscale',
           textRendering: 'optimizeLegibility',
         }}
-        className="h-full w-full p-1.5 overflow-hidden cursor-text relative"
+        className="h-full w-full px-3 py-2 overflow-hidden cursor-text relative box-border"
       >
+        {/* 内层零 padding 容器供 xterm.js + FitAddon 精确测量行数，避免底行被半行裁切 */}
+        <div ref={terminalRef} className="h-full w-full overflow-hidden" />
+
         {contextMenu && (
           <div
             style={{
