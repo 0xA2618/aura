@@ -23,6 +23,8 @@ release
 # OpenCode & Local AI sessions
 .omo/
 .opencode/
+.gemini-task
+.gemini-task/**
 
 # Vite & TypeScript
 *.tsbuildinfo
