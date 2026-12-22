@@ -15,6 +15,7 @@ import {
   trackAcpConversation,
   langIdFromName,
   watchWorkspaceFS,
+  promptOpenDirectory,
   DetectedAgent,
 } from '../services/fileService';
 import {
@@ -78,6 +79,8 @@ interface SidebarProps {
   commits: GitCommit[];
   plugins: PluginManifest[];
   activeView: 'files' | 'git' | 'plugins';
+  sidebarTab?: 'session' | 'dir';
+  onChangeSidebarTab?: (tab: 'session' | 'dir') => void;
   workspaceDir: string;
   agentSessions?: AgentSessionItem[];
   sidebarWidth?: number;
@@ -101,7 +104,7 @@ interface SidebarProps {
   onRenameSession?: (sessionId: string, newTitle: string) => void;
   onDeleteSession?: (sessionId: string) => void;
   onNewAgentSession?: () => void;
-  onSelectAgent?: (agent: DetectedAgent, mode?: 'native' | 'acp') => void;
+  onSelectAgent?: (agent: DetectedAgent, mode?: 'native' | 'acp', targetCwd?: string) => void;
   onRunInstallCommand?: (installCmd: string, agentName: string) => void;
   onOpenAddAgentModal?: (mode?: 'native' | 'acp') => void;
   onOpenSettings?: () => void;
@@ -121,6 +124,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   commits,
   plugins,
   activeView,
+  sidebarTab = 'session',
+  onChangeSidebarTab,
   workspaceDir,
   agentSessions = [],
   sidebarWidth = 260,
@@ -265,6 +270,58 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   });
 
+  const [loadedProjects, setLoadedProjects] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('aura:loadedSessionProjects');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [sessionTabContextMenu, setSessionTabContextMenu] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const ensureProjectInSession = useCallback((dirPath?: string | null) => {
+    if (!dirPath) return;
+    const norm = dirPath.trim().replace(/[\\/]+$/, '');
+    if (!norm) return;
+    const pName = norm.split(/[\\/]/).filter(Boolean).pop() || '';
+
+    setDeletedProjects((prev) => {
+      const next = prev.filter((p) => p.trim().replace(/[\\/]+$/, '') !== norm && p !== pName);
+      if (next.length !== prev.length) {
+        localStorage.setItem('aura:deletedProjects', JSON.stringify(next));
+      }
+      return next;
+    });
+
+    setLoadedProjects((prev) => {
+      if (prev.includes(norm)) return prev;
+      const next = [...prev, norm];
+      localStorage.setItem('aura:loadedSessionProjects', JSON.stringify(next));
+      return next;
+    });
+
+    setExpandedProjects((prev) => {
+      if (prev[norm]) return prev;
+      const next = { ...prev, [norm]: true };
+      localStorage.setItem('aura:expandedProjects', JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const handleLoadSessionDir = useCallback(async () => {
+    setSessionTabContextMenu(null);
+    const selected = await promptOpenDirectory(workspaceDir || undefined);
+    if (selected) {
+      ensureProjectInSession(selected);
+      onChangeSidebarTab?.('session');
+    }
+  }, [workspaceDir, ensureProjectInSession, onChangeSidebarTab]);
+
   // Automatically un-hide project when reopened as active workspace
   useEffect(() => {
     if (!workspaceDir) return;
@@ -308,6 +365,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
       });
     }
 
+    for (const rawLoaded of loadedProjects) {
+      const normLoaded = normalizePath(rawLoaded);
+      if (!normLoaded) continue;
+      const pName = normLoaded.split(/[\\/]/).filter(Boolean).pop() || 'Project';
+      if (deletedProjects.includes(normLoaded) || deletedProjects.includes(pName)) continue;
+      if (!groupsMap.has(normLoaded)) {
+        groupsMap.set(normLoaded, {
+          projectPath: normLoaded,
+          projectName: pName,
+          isCurrent: normLoaded === curPath,
+          sessions: [],
+        });
+      }
+    }
+
     for (const session of agentSessions) {
       const rawPath = session.projectPath || '';
       const normPath = normalizePath(rawPath);
@@ -349,7 +421,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return a.projectName.localeCompare(b.projectName, undefined, { sensitivity: 'base' });
     });
     return list;
-  }, [agentSessions, workspaceDir, currentProjectName, favoriteProjects, deletedProjects]);
+  }, [agentSessions, workspaceDir, currentProjectName, favoriteProjects, deletedProjects, loadedProjects]);
 
   // 新语义（v2）：没有 explicit 展开记录 = 默认折叠（全展开仅用户主动点开）
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>(() => {
@@ -387,18 +459,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const handleProjectClick = (group: { projectPath: string; projectName: string; isCurrent: boolean }) => {
-    // 点击项目：在当前窗口加载对应项目的文件树（不切换全局工作区，其他窗口不受影响）
-    if (group.projectPath) {
-      setSidebarProjectDir(group.projectPath);
-      void (async () => {
-        try {
-          const items = await fetchDirectory(group.projectPath);
-          setTreeFiles((prev) => carryChildren(prev, items || []));
-        } catch (e) {
-          console.error('load project dir failed', e);
-        }
-      })();
-    }
+    // 仅展开/折叠该项目的会话列表，不再切换 Dir 中的目录
     toggleProjectCollapse(group.projectPath);
   };
 
@@ -419,11 +480,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const handleConfirmDeleteProject = (group: { projectPath: string; projectName: string }) => {
     const key = group.projectPath || group.projectName;
+    const normKey = normalizePath(key);
     setDeletedProjects((prev) => {
       const next = prev.includes(key) ? prev : [...prev, key, group.projectName];
       localStorage.setItem('aura:deletedProjects', JSON.stringify(next));
       return next;
     });
+    if (normKey) {
+      setLoadedProjects((prev) => {
+        const next = prev.filter((p) => normalizePath(p) !== normKey);
+        if (next.length !== prev.length) {
+          localStorage.setItem('aura:loadedSessionProjects', JSON.stringify(next));
+        }
+        return next;
+      });
+    }
   };
 
   useEffect(() => {
@@ -527,6 +598,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
     y: number;
     item: FileItem;
   } | null>(null);
+  const [dirAgentMenu, setDirAgentMenu] = useState<{
+    x: number;
+    y: number;
+    dirPath: string;
+  } | null>(null);
+  const [existingSessionPrompt, setExistingSessionPrompt] = useState<{
+    dirPath: string;
+    agent: DetectedAgent;
+    mode?: 'native' | 'acp';
+    sessions: AgentSessionItem[];
+  } | null>(null);
+
+  const findMatchingDirSessions = useCallback(
+    (dirPath: string, agent: DetectedAgent): AgentSessionItem[] => {
+      const targetDir = dirPath.replace(/\/+$/, '');
+      const aId = (agent.id || '').toLowerCase();
+      const aCmd = (agent.command || '').toLowerCase();
+      const isAgy = aId === 'agy' || aId === 'antigravity' || aCmd === 'agy';
+      const isOpenCode = aId === 'opencode' || aCmd === 'opencode';
+      const isClaude = aId === 'claude' || aCmd === 'claude';
+      const isCodex = aId === 'codex' || aCmd === 'codex';
+      const isGemini = aId === 'gemini' || aCmd === 'gemini';
+
+      return agentSessions
+        .filter((s) => {
+          const sDir = (s.projectPath || '').replace(/\/+$/, '');
+          if (!sDir || sDir !== targetDir) return false;
+          const sId = (s.agentId || '').toLowerCase();
+          const sCmd = (s.agentCommand || '').toLowerCase();
+          const sName = (s.agentName || '').toLowerCase();
+          if (isAgy) {
+            return (
+              sId === 'antigravity' ||
+              sId === 'agy' ||
+              sCmd.includes('agy') ||
+              sName.includes('antigravity') ||
+              sName.includes('agy')
+            );
+          }
+          if (isOpenCode) {
+            return sId === 'opencode' || sCmd.includes('opencode') || sName.includes('opencode');
+          }
+          if (isClaude) {
+            return sId === 'claude' || sCmd.includes('claude') || sName.includes('claude');
+          }
+          if (isCodex) {
+            return sId === 'codex' || sCmd.includes('codex') || sName.includes('codex');
+          }
+          if (isGemini) {
+            return sId === 'gemini' || sCmd.includes('gemini') || sName.includes('gemini');
+          }
+          return (
+            (aId && sId === aId) ||
+            (aCmd && (sCmd === aCmd || sCmd.startsWith(`${aCmd} `)))
+          );
+        })
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    },
+    [agentSessions]
+  );
   const contextMenuElRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -772,14 +903,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
       setOpenSettingsPluginId(null);
       setSessionContextMenu(null);
       setProjectContextMenu(null);
+      setSessionTabContextMenu(null);
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setContextMenu(null);
         setSessionContextMenu(null);
         setProjectContextMenu(null);
+        setSessionTabContextMenu(null);
         setActionModal(null);
         setOpenWithModalItem(null);
+        setDirAgentMenu(null);
+        setExistingSessionPrompt(null);
         setInlineRenameItem(null);
         setInlineCreateParent(null);
         setSelectedItem(null);
@@ -1511,90 +1646,100 @@ export const Sidebar: React.FC<SidebarProps> = ({
       }}
       className="flex flex-col h-full w-full border-r overflow-hidden focus:outline-none"
     >
-      {/* 1. SESSIONS Accordion Section */}
+      {/* Window 1 Top Switcher: Equal-width Session / Dir tabs */}
       <div
         style={{
-          height: isDirDockedBottom
-            ? '100%'
-            : (isSessionsExpanded ? `${sessionHeight}px` : 'auto'),
+          backgroundColor: 'var(--aura-sidebar-toolbar-bg, var(--aura-sidebar-bg))',
           borderColor: 'var(--aura-border)',
         }}
-        className={`flex flex-col select-none border-b ${
-          isDirDockedBottom ? 'flex-1 overflow-hidden' : (isSessionsExpanded ? 'flex-shrink-0' : '')
-        }`}
+        className="flex items-center px-2 py-1.5 border-b select-none flex-shrink-0"
       >
         <div
-          onClick={() => {
-            setIsSessionsExpanded((prev) => {
-              const next = !prev;
-              localStorage.setItem('aura:sidebarSessionsExpanded', String(next));
-              return next;
-            });
+          style={{
+            backgroundColor: 'var(--aura-input-bg, rgba(125, 125, 125, 0.1))',
+            borderColor: 'var(--aura-border)',
           }}
-          className="flex items-center justify-between px-3 py-1.5 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 font-semibold tracking-wider text-[var(--aura-text-muted)] transition-colors flex-shrink-0"
+          className="grid grid-cols-2 flex-1 min-w-0 p-0.5 rounded-md border gap-0.5"
         >
-          <div className="flex items-center gap-1.5">
-            {isSessionsExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-            <span style={{ fontSize: `${Math.max(11, fontSize - 2)}px` }}>Session</span>
+          <button
+            type="button"
+            onClick={() => onChangeSidebarTab?.('session')}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setSessionTabContextMenu({ x: e.clientX, y: e.clientY });
+            }}
+            style={
+              activeView === 'files' && sidebarTab === 'session'
+                ? {
+                    backgroundColor: 'var(--aura-card-bg, var(--aura-sidebar-bg))',
+                    color: 'var(--aura-accent, #007acc)',
+                    fontSize: `${Math.max(11, fontSize - 2)}px`,
+                  }
+                : { fontSize: `${Math.max(11, fontSize - 2)}px` }
+            }
+            className={`flex items-center justify-center gap-1 py-1 px-2 rounded-[4px] transition-all cursor-pointer truncate ${
+              activeView === 'files' && sidebarTab === 'session'
+                ? 'shadow-2xs font-semibold'
+                : 'text-[var(--aura-text-muted)] hover:text-[var(--aura-text)]'
+            }`}
+            title="切换到 Session 会话列表"
+          >
+            <span>Session</span>
             {agentSessions.length > 0 && (
-              <span className="text-[10px] font-mono px-1 rounded-full bg-black/10 dark:bg-white/10 text-[var(--aura-text-muted)]">
+              <span className="text-[10px] font-mono px-1 rounded-full bg-black/10 dark:bg-white/10 text-current opacity-80">
                 {agentSessions.length}
               </span>
             )}
-          </div>
-          <div className="relative flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              onClick={() => {
-                if (!isSessionsExpanded) {
-                  setIsSessionsExpanded(true);
-                  localStorage.setItem('aura:sidebarSessionsExpanded', 'true');
-                }
-                // Automatically widen 1号窗口 if narrower than the agent menu (270px)
-                if (sidebarWidth !== undefined && sidebarWidth < 270) {
-                  onSetSidebarWidth?.(270);
-                }
-                setIsAgentMenuOpen((prev) => !prev);
-              }}
-              title="选择要启动的 AI Agent (Select Agent to Launch)"
-              className={`p-1 rounded transition-colors ${
-                isAgentMenuOpen
-                  ? 'bg-[var(--aura-accent,#007acc)]/20 text-[var(--aura-accent,#007acc)]'
-                  : 'hover:bg-black/10 dark:hover:bg-white/10 hover:text-[var(--aura-text)] text-[var(--aura-text-muted)]'
-              }`}
-            >
-              <Bot size={13} />
-            </button>
-
-            {isAgentMenuOpen && (
-              <div className="absolute right-0 top-full mt-1 z-[120]">
-                <AgentDropdownMenu
-                  isOpen={isAgentMenuOpen}
-                  onClose={() => setIsAgentMenuOpen(false)}
-                  onSelectAgent={(agent, mode) => {
-                    setIsAgentMenuOpen(false);
-                    onSelectAgent?.(agent, mode);
-                  }}
-                  onRunInstall={(cmd, name) => {
-                    setIsAgentMenuOpen(false);
-                    onRunInstallCommand?.(cmd, name);
-                  }}
-                  onOpenAddModal={(mode) => {
-                    setIsAgentMenuOpen(false);
-                    onOpenAddAgentModal?.(mode);
-                  }}
-                  onOpenSettings={() => {
-                    setIsAgentMenuOpen(false);
-                    onOpenSettings?.();
-                  }}
-                />
-              </div>
-            )}
-          </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (activeView === 'files' && sidebarTab === 'dir') {
+                onChangeWorkspaceDir?.();
+              } else {
+                onChangeSidebarTab?.('dir');
+              }
+            }}
+            style={
+              activeView === 'files' && sidebarTab === 'dir'
+                ? {
+                    backgroundColor: 'var(--aura-card-bg, var(--aura-sidebar-bg))',
+                    color: 'var(--aura-accent, #007acc)',
+                    fontSize: `${Math.max(11, fontSize - 2)}px`,
+                  }
+                : { fontSize: `${Math.max(11, fontSize - 2)}px` }
+            }
+            className={`flex items-center justify-center py-1 px-2 rounded-[4px] transition-all cursor-pointer truncate ${
+              activeView === 'files' && sidebarTab === 'dir'
+                ? 'shadow-2xs font-semibold'
+                : 'text-[var(--aura-text-muted)] hover:text-[var(--aura-text)]'
+            }`}
+            title={
+              activeView === 'files' && sidebarTab === 'dir'
+                ? '点击切换工作区目录 (Switch Workspace Directory)'
+                : '切换到 Dir 文件目录'
+            }
+          >
+            <span>Dir</span>
+          </button>
         </div>
+      </div>
 
-        {isSessionsExpanded && (
-          <div className="flex-1 overflow-y-auto py-1 px-1.5 space-y-1 no-scrollbar">
+      {/* 1. SESSIONS Tab View (Full Height) */}
+      {activeView === 'files' && sidebarTab === 'session' && (
+        <div
+          style={{ borderColor: 'var(--aura-border)' }}
+          className="flex flex-col flex-1 min-h-0 overflow-hidden select-none"
+        >
+          <div
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setSessionTabContextMenu({ x: e.clientX, y: e.clientY });
+            }}
+            className="flex-1 overflow-y-auto py-1 px-1.5 space-y-1 no-scrollbar"
+          >
             {projectGroups.map((group, idx) => {
               const isProjCollapsed = !expandedProjects[group.projectPath];
               const pKey = group.projectPath || group.projectName;
@@ -1768,75 +1913,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             );
             })}
           </div>
-        )}
-      </div>
-
-      {/* Draggable Splitter between Session and Dir */}
-      {!isDirDockedBottom && isSessionsExpanded && (
-        <div
-          onMouseDown={handleMouseDownSplitter}
-          className="h-1.5 w-full cursor-row-resize bg-transparent hover:bg-[var(--aura-accent,#007acc)]/30 transition-colors select-none z-10 flex-shrink-0 relative group flex items-center justify-center"
-          title="拖动调整 Session 和 Dir 高度 (Drag to resize Session and Dir)"
-        >
-          <div className="w-8 h-[2px] rounded-full bg-[var(--aura-border)] group-hover:bg-[var(--aura-accent,#007acc)]" />
         </div>
       )}
 
-      {/* 2. Dir Section (Collapsible & Dockable to bottom) */}
+      {/* 2. Dir / Git / Plugins Tab View (Full Height) */}
+      {(activeView !== 'files' || sidebarTab === 'dir') && (
       <div
-        className={`flex flex-col overflow-hidden select-none ${
-          isDirDockedBottom ? 'mt-auto flex-shrink-0 border-t' : 'flex-1'
-        }`}
+        className="flex flex-col flex-1 h-full overflow-hidden select-none"
         style={{ borderColor: 'var(--aura-border)' }}
       >
-        <div
-          style={{ backgroundColor: 'var(--aura-sidebar-toolbar-bg, var(--aura-sidebar-bg))', borderColor: 'var(--aura-border)' }}
-          className="flex items-center justify-between px-3 py-1.5 text-xs select-none border-b flex-shrink-0"
-        >
-          <div
-            onClick={() => {
-              if (isDirDockedBottom) {
-                setIsDirDockedBottom(false);
-                setIsDirExpanded(true);
-                localStorage.setItem('aura:sidebarDirDockedBottom', 'false');
-                localStorage.setItem('aura:sidebarDirExpanded', 'true');
-              } else {
-                setIsDirExpanded((prev) => {
-                  const next = !prev;
-                  localStorage.setItem('aura:sidebarDirExpanded', String(next));
-                  return next;
-                });
-              }
-            }}
-            className="flex items-center gap-1.5 cursor-pointer hover:text-[var(--aura-accent,#007acc)] transition-colors text-[11px] font-semibold tracking-wider text-[var(--aura-text-muted)]"
-            title={isDirExpanded && !isDirDockedBottom ? '点击折叠目录 (Click to collapse Dir)' : '点击展开目录 (Click to expand Dir)'}
-          >
-            {isDirExpanded && !isDirDockedBottom ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-            <span style={{ fontSize: `${Math.max(11, fontSize - 2)}px` }}>Dir</span>
-          </div>
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setIsDirDockedBottom((prev) => {
-                  const next = !prev;
-                  localStorage.setItem('aura:sidebarDirDockedBottom', String(next));
-                  return next;
-                });
-              }}
-              title={isDirDockedBottom ? '展开目录 (Expand Dir)' : '按一下去1窗口底部 (Dock to bottom)'}
-              className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-[var(--aura-text-muted)] hover:text-[var(--aura-text)] transition-colors"
-            >
-              {isDirDockedBottom ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-            </button>
-          </div>
-        </div>
-
         {/* 3. Main Content based on active view */}
-        {!isDirDockedBottom && (
-          <div
+        <div
             style={{
               borderColor: 'transparent',
               backgroundColor: dragOverPath === workspaceDir ? 'rgba(0, 122, 204, 0.08)' : undefined,
@@ -1879,7 +1966,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }}
         className={`flex-1 py-0.5 border ${activeView === 'git' ? 'overflow-hidden flex flex-col' : 'overflow-y-auto'}`}
       >
-        {isDirExpanded && activeView === 'files' && (
+        {activeView === 'files' && (
           <div
             onDragOver={(e) => {
               const target = e.target as HTMLElement;
@@ -2511,9 +2598,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
         )}
-          </div>
-        )}
+        </div>
       </div>
+      )}
 
       {actionModal && (
         <div
@@ -2630,6 +2717,178 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
+      {dirAgentMenu && (
+        <AgentDropdownMenu
+          isOpen={true}
+          position={{ x: dirAgentMenu.x, y: dirAgentMenu.y }}
+          onClose={() => setDirAgentMenu(null)}
+          onSelectAgent={(agent, mode) => {
+            const targetDir = dirAgentMenu.dirPath;
+            setDirAgentMenu(null);
+            const matched = findMatchingDirSessions(targetDir, agent);
+            if (matched.length > 0) {
+              setExistingSessionPrompt({
+                dirPath: targetDir,
+                agent,
+                mode,
+                sessions: matched,
+              });
+            } else {
+              ensureProjectInSession(targetDir);
+              onSelectAgent?.(agent, mode, targetDir);
+            }
+          }}
+          onRunInstall={(cmd, name) => {
+            setDirAgentMenu(null);
+            onRunInstallCommand?.(cmd, name);
+          }}
+          onOpenAddModal={(mode) => {
+            setDirAgentMenu(null);
+            onOpenAddAgentModal?.(mode);
+          }}
+          onOpenSettings={() => {
+            setDirAgentMenu(null);
+            onOpenSettings?.();
+          }}
+        />
+      )}
+
+      {sessionTabContextMenu && (
+        <div
+          style={{
+            top: `${sessionTabContextMenu.y}px`,
+            left: `${sessionTabContextMenu.x}px`,
+            backgroundColor: 'var(--aura-card-bg, #252526)',
+            borderColor: 'var(--aura-border, #454545)',
+            color: 'var(--aura-text, #cccccc)',
+          }}
+          className="fixed z-50 w-44 border rounded-lg shadow-2xl py-1 text-xs select-none"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            onClick={() => {
+              void handleLoadSessionDir();
+            }}
+            className="flex items-center gap-2 px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer transition-colors"
+          >
+            <Folder size={13} className="flex-shrink-0" />
+            <span>Load Session</span>
+          </div>
+        </div>
+      )}
+
+      {existingSessionPrompt && (
+        <div
+          className="fixed inset-0 bg-black/45 backdrop-blur-[1px] flex items-center justify-center z-[130] p-4"
+          onClick={() => setExistingSessionPrompt(null)}
+        >
+          <div
+            style={{
+              backgroundColor: 'var(--aura-card-bg, #252526)',
+              borderColor: 'var(--aura-border, #454545)',
+              color: 'var(--aura-text, #cccccc)',
+            }}
+            className="w-[380px] max-w-[90vw] border rounded-xl shadow-2xl overflow-hidden flex flex-col select-none text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              style={{ borderColor: 'var(--aura-border, #333333)' }}
+              className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b"
+            >
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-semibold text-[var(--aura-text)]">
+                  Existing Sessions
+                </div>
+                <div
+                  className="text-[10.5px] text-[var(--aura-text-muted)] font-mono truncate"
+                  title={existingSessionPrompt.dirPath}
+                >
+                  {existingSessionPrompt.dirPath}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExistingSessionPrompt(null)}
+                className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-[var(--aura-text-muted)] hover:text-[var(--aura-text)] cursor-pointer"
+                title="Close"
+              >
+                <X size={13} />
+              </button>
+            </div>
+
+            <div className="p-1.5 max-h-[42vh] overflow-y-auto space-y-0.5 no-scrollbar">
+              {existingSessionPrompt.sessions.map((session) => {
+                const timeStr = session.createdAt
+                  ? new Date(session.createdAt).toLocaleString(undefined, {
+                      month: '2-digit',
+                      day: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : '';
+                return (
+                  <button
+                    key={session.id}
+                    type="button"
+                    onClick={() => {
+                      const targetDir = existingSessionPrompt.dirPath;
+                      setExistingSessionPrompt(null);
+                      ensureProjectInSession(targetDir);
+                      onSelectSession?.(session);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-[#007acc]/10 text-left transition-colors cursor-pointer group"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <Bot size={13} className="text-[var(--aura-accent,#007acc)] flex-shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <div className="font-medium text-[var(--aura-text)] group-hover:text-[var(--aura-accent,#007acc)] truncate">
+                          {session.title || session.id}
+                        </div>
+                        <div className="text-[10px] text-[var(--aura-text-muted)] font-mono truncate">
+                          {session.agentName || existingSessionPrompt.agent.name}
+                          {timeStr ? ` · ${timeStr}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    {session.isActive && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-medium flex-shrink-0">
+                        Active
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              style={{ borderColor: 'var(--aura-border, #333333)' }}
+              className="flex items-center justify-end gap-2 px-3.5 py-2 border-t"
+            >
+              <button
+                type="button"
+                onClick={() => setExistingSessionPrompt(null)}
+                style={{ borderColor: 'var(--aura-border, #454545)' }}
+                className="px-2.5 py-1 rounded-md border text-[var(--aura-text-muted)] hover:text-[var(--aura-text)] hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const { agent, mode, dirPath } = existingSessionPrompt;
+                  setExistingSessionPrompt(null);
+                  ensureProjectInSession(dirPath);
+                  onSelectAgent?.(agent, mode, dirPath);
+                }}
+                className="px-2.5 py-1 rounded-md bg-[#007acc] hover:bg-[#006bb3] text-white font-medium transition-colors cursor-pointer"
+              >
+                New Session
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* VS Code Style Right-Click Context Menu (Theme-Aware) */}
       {contextMenu && (
         <div
@@ -2672,6 +2931,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               </div>
             )
+          )}
+
+          {contextMenu.item.isDirectory && (
+            <div className="py-0.5">
+              <div
+                onClick={() => {
+                  const { x, y, item } = contextMenu;
+                  setContextMenu(null);
+                  setDirAgentMenu({ x, y, dirPath: item.path });
+                }}
+                className="flex items-center gap-2 px-3 py-1.5 hover:bg-[#007acc]/20 hover:text-[#007acc] cursor-pointer transition-colors"
+              >
+                <Bot size={13} className="flex-shrink-0" />
+                <span>New Session</span>
+              </div>
+            </div>
           )}
 
           <div className="py-0.5">
