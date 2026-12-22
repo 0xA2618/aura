@@ -40,14 +40,14 @@ struct TerminalSession {
 
 pub struct AppState {
     terminals: Arc<Mutex<HashMap<String, TerminalSession>>>,
-    active_watcher: Arc<Mutex<Option<notify::RecommendedWatcher>>>,
+    watchers: Arc<Mutex<HashMap<String, notify::RecommendedWatcher>>>,
 }
 
 impl AppState {
     pub fn new() -> Self {
         Self {
             terminals: Arc::new(Mutex::new(HashMap::new())),
-            active_watcher: Arc::new(Mutex::new(None)),
+            watchers: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -274,40 +274,104 @@ fn fs_watch_workspace(
     state: State<'_, AppState>,
     workspace_path: String,
 ) -> Result<bool, String> {
-    let mut watcher_lock = state.active_watcher.lock().map_err(|e| e.to_string())?;
-    *watcher_lock = None;
-
     let target_path = PathBuf::from(&workspace_path);
     if !target_path.exists() {
         return Ok(false);
     }
 
-    let last_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(10)));
+    let canonical_key = fs::canonicalize(&target_path)
+        .unwrap_or_else(|_| target_path.clone())
+        .to_string_lossy()
+        .to_string();
+
+    let mut watchers = state.watchers.lock().map_err(|e| e.to_string())?;
+    if watchers.contains_key(&canonical_key) {
+        return Ok(true);
+    }
+
+    // Trailing-edge debounce (250ms): coalesces rapid bursts / atomic saves and
+    // guarantees a final `aura:fs-changed` event after changes settle.
+    let deadline = Arc::new(Mutex::new(Instant::now()));
+    let scheduled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let app_handle = app.clone();
+    let emit_workspace = workspace_path.clone();
 
     let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         if let Ok(event) = res {
             match event.kind {
                 EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {
-                    let should_ignore = event.paths.iter().any(|p| {
+                    let should_ignore = !event.paths.is_empty() && event.paths.iter().all(|p| {
                         let s = p.to_string_lossy();
-                        s.contains("/.git/") || s.contains("/node_modules/") || s.contains("/target/") || s.contains("/.pnpm-store/")
+                        s.contains("/.git/")
+                            || s.contains("/node_modules/")
+                            || s.contains("/target/")
+                            || s.contains("/.pnpm-store/")
                     });
                     if !should_ignore {
-                        let mut last = last_emit.lock().unwrap();
-                        if last.elapsed() >= Duration::from_millis(300) {
-                            *last = Instant::now();
-                            let _ = app_handle.emit("aura:fs-changed", ());
+                        if let Ok(mut dl) = deadline.lock() {
+                            *dl = Instant::now() + Duration::from_millis(250);
+                        }
+                        if scheduled
+                            .compare_exchange(
+                                false,
+                                true,
+                                std::sync::atomic::Ordering::SeqCst,
+                                std::sync::atomic::Ordering::SeqCst,
+                            )
+                            .is_ok()
+                        {
+                            let deadline_bg = Arc::clone(&deadline);
+                            let scheduled_bg = Arc::clone(&scheduled);
+                            let handle_bg = app_handle.clone();
+                            let ws_bg = emit_workspace.clone();
+                            std::thread::spawn(move || loop {
+                                let wait = {
+                                    let dl = deadline_bg.lock().unwrap();
+                                    let now = Instant::now();
+                                    if *dl > now {
+                                        Some(*dl - now)
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some(dur) = wait {
+                                    std::thread::sleep(dur);
+                                    continue;
+                                }
+                                scheduled_bg.store(false, std::sync::atomic::Ordering::SeqCst);
+                                let _ = handle_bg.emit("aura:fs-changed", ws_bg.clone());
+                                // Re-check in case an event arrived right before clearing `scheduled`
+                                let need_more = {
+                                    let dl = deadline_bg.lock().unwrap();
+                                    *dl > Instant::now()
+                                };
+                                if need_more
+                                    && scheduled_bg
+                                        .compare_exchange(
+                                            false,
+                                            true,
+                                            std::sync::atomic::Ordering::SeqCst,
+                                            std::sync::atomic::Ordering::SeqCst,
+                                        )
+                                        .is_ok()
+                                {
+                                    continue;
+                                }
+                                break;
+                            });
                         }
                     }
                 }
                 _ => {}
             }
         }
-    }).map_err(|e| e.to_string())?;
+    })
+    .map_err(|e| e.to_string())?;
 
-    watcher.watch(&target_path, RecursiveMode::Recursive).map_err(|e| e.to_string())?;
-    *watcher_lock = Some(watcher);
+    watcher
+        .watch(&target_path, RecursiveMode::Recursive)
+        .map_err(|e| e.to_string())?;
+    watchers.insert(canonical_key, watcher);
 
     Ok(true)
 }

@@ -270,48 +270,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           <BottomPanelIcon isOpen={isBottomOpen} size={16} />
         </button>
 
-        {/* Subtle vertical divider between layout buttons and Agent icon */}
+        {/* Subtle vertical divider between layout buttons and Git */}
         <div className="h-3.5 w-px bg-[var(--aura-border,rgba(125,125,125,0.25))] mx-1 self-center shrink-0 select-none" />
 
-        <div className="relative z-[80]" ref={agentDropdownRef} data-tauri-no-drag>
-          <button
-            data-tauri-no-drag
-            onClick={() => setIsAgentMenuOpen((prev) => !prev)}
-            title="Select AI Agent (Container 3 / Shift+⌘+M)"
-            style={{
-              backgroundColor: isAgentMenuOpen ? 'color-mix(in srgb, var(--aura-accent, #007acc) 16%, transparent)' : 'transparent',
-              color: isAgentMenuOpen ? 'var(--aura-accent, #007acc)' : 'var(--aura-text-muted)',
-            }}
-            className="p-1.5 rounded-lg flex items-center gap-1 text-[var(--aura-text-muted)] hover:text-[var(--aura-accent,#007acc)] hover:bg-black/5 dark:hover:bg-white/10 active:scale-[0.96] transition-all cursor-pointer"
-          >
-            <Bot size={16} />
-            <ChevronDown
-              size={11}
-              className={`transition-transform duration-200 ${isAgentMenuOpen ? 'rotate-180' : 'opacity-60'}`}
-            />
-          </button>
-
-          {isAgentMenuOpen && (
-            <AgentDropdownMenu
-              isOpen={isAgentMenuOpen}
-              onClose={() => setIsAgentMenuOpen(false)}
-              onSelectAgent={(agent, mode) => {
-                setIsAgentMenuOpen(false);
-                onSelectAgent(agent, mode);
-              }}
-              onRunInstall={(cmd, name) => {
-                setIsAgentMenuOpen(false);
-                onRunInstallCommand(cmd, name);
-              }}
-              onOpenAddModal={onOpenAddAgentModal}
-              onOpenSettings={onOpenSettings}
-            />
-          )}
-        </div>
-
-        <div className="h-3.5 w-px bg-[var(--aura-border,rgba(125,125,125,0.25))] mx-1 self-center shrink-0 select-none" />
-
-        {/* Git Button placed immediately to the right of Terminal (Click opens Git modal) */}
+        {/* Git Button (Click opens Git modal) */}
         <button
           type="button"
           data-tauri-no-drag

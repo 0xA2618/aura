@@ -25,6 +25,7 @@ export interface OpenTab {
   isDirty?: boolean;
   type?: 'file' | 'extension' | 'diff';
   diffOriginal?: string;
+  diffOriginalPath?: string;
   diffModified?: string;
   isSplitDiff?: boolean;
   diffViewMode?: 'split' | 'unified';

@@ -221,14 +221,13 @@ const BottomDockArea = React.memo<BottomDockProps>(({
   onToggleHeight,
   onCloseDock,
 }) => {
-  if (!isBottomOpen) return null;
-
   const activeBottomTab = bottomTabs.find((t) => t.id === activeBottomTabId) || bottomTabs[0];
 
   return (
     <>
       <div
         onMouseDown={onMouseDownBottom}
+        style={{ display: isBottomOpen ? undefined : 'none' }}
         className={`h-1.5 hover:h-1.5 cursor-row-resize transition-all flex items-center justify-center gap-1 select-none z-20 group relative my-0 ${
           resizingType === 'bottom' || resizingType === 'corner'
             ? 'bg-[#007acc] shadow-sm'
@@ -246,6 +245,7 @@ const BottomDockArea = React.memo<BottomDockProps>(({
       <div
         id="terminal-dock-container"
         style={{
+          display: isBottomOpen ? undefined : 'none',
           height: `${bottomHeight}px`,
           backgroundColor: 'var(--aura-dock-bg)',
           color: 'var(--aura-dock-fg, var(--aura-text))',
@@ -415,7 +415,7 @@ const BottomDockArea = React.memo<BottomDockProps>(({
           className="flex-1 overflow-hidden relative"
         >
           {workspaceReady && bottomTabs.map((bt) => {
-            const isVisible = activeBottomTabId === bt.id;
+            const isVisible = isBottomOpen && activeBottomTabId === bt.id;
             const layoutNode: PaneLayoutNode = bt.rootLayout || { type: 'leaf', id: bt.id };
             const leaves = calculateLeafGeometries(layoutNode);
 
@@ -492,6 +492,9 @@ const BottomDockArea = React.memo<BottomDockProps>(({
 
 export function App() {
   const [activeView, setActiveView] = useState<'files' | 'git' | 'plugins'>('files');
+  const [sidebarTab, setSidebarTab] = useState<'session' | 'dir'>(() => {
+    return localStorage.getItem('aura:sidebarTab') === 'dir' ? 'dir' : 'session';
+  });
   const [lang, setLang] = useState<SupportedLang>(getInitialLanguage);
   const [themeId, setThemeId] = useState<string>(() => {
     return localStorage.getItem('aura:theme') || 'vs-dark';
@@ -661,9 +664,6 @@ export function App() {
       workspaceDirRef.current = dir;
       localStorage.setItem('aura:workspaceDir', dir);
     }
-    if (targetDir) {
-      watchWorkspaceFS(targetDir);
-    }
     const fileList = await fetchDirectory(targetDir || undefined);
     setFiles(fileList);
     const commitList = await fetchGitCommits(targetDir || undefined);
@@ -671,6 +671,13 @@ export function App() {
     const branch = await fetchCurrentBranch(targetDir || undefined);
     setGitBranch(branch);
   };
+
+  // Register filesystem watcher only when workspaceDir changes (never tear down on fs-changed / focus)
+  useEffect(() => {
+    if (workspaceDir) {
+      void watchWorkspaceFS(workspaceDir);
+    }
+  }, [workspaceDir]);
 
   const handleOpenWorkspaceDialog = async () => {
     const currentDir = workspaceDirRef.current || workspaceDir;
@@ -765,9 +772,13 @@ export function App() {
           unlistenMenuHelp = unlisten;
         });
 
-        listen('aura:fs-changed', () => {
-          loadWorkspace();
-          window.dispatchEvent(new CustomEvent('aura:fs-changed'));
+        listen<string | null>('aura:fs-changed', (event) => {
+          const changedRoot = typeof event.payload === 'string' ? event.payload : '';
+          const currentWs = workspaceDirRef.current || '';
+          if (!changedRoot || !currentWs || changedRoot === currentWs) {
+            loadWorkspace();
+          }
+          window.dispatchEvent(new CustomEvent('aura:fs-changed', { detail: { path: changedRoot } }));
         }).then((unlisten) => {
           unlistenFsChanged = unlisten;
         });
@@ -776,6 +787,7 @@ export function App() {
 
     const handleWindowFocus = () => {
       loadWorkspace();
+      window.dispatchEvent(new CustomEvent('aura:fs-changed'));
     };
     window.addEventListener('focus', handleWindowFocus);
     return () => {
@@ -1329,9 +1341,12 @@ export function App() {
         language: langIdFromName(b.name),
         type: 'diff',
         diffOriginal: contentA,
+        diffOriginalPath: a.path,
         diffModified: contentB,
         diffViewMode: 'split',
       };
+      editorOriginalContentMap.current[tabId] = contentA;
+      editorContentMap.current[tabId] = contentB;
       setTabs((prev) => (prev.some((t) => t.id === tabId) ? prev : [...prev, newDiffTab]));
       return newDiffTab.id;
     };
@@ -1439,6 +1454,7 @@ export function App() {
   };
 
   const editorContentMap = useRef<Record<string, string>>({});
+  const editorOriginalContentMap = useRef<Record<string, string>>({});
 
   const handleChangeContent = (val: string) => {
     if (!activeTabId) return;
@@ -1449,6 +1465,19 @@ export function App() {
         return prev;
       }
       return prev.map((t) => (t.id === activeTabId ? { ...t, isDirty: true } : t));
+    });
+  };
+
+  const handleChangeOriginalContent = (val: string) => {
+    const curId = activeTabIdRef.current;
+    if (!curId) return;
+    editorOriginalContentMap.current[curId] = val;
+    setTabs((prev) => {
+      const cur = prev.find((t) => t.id === curId);
+      if (cur && cur.isDirty) {
+        return prev;
+      }
+      return prev.map((t) => (t.id === curId ? { ...t, isDirty: true } : t));
     });
   };
 
@@ -1565,21 +1594,24 @@ export function App() {
       setIsBottomOpen(false);
     } else {
       setIsBottomOpen(true);
-      const terminalTabs = bottomTabsRef.current.filter((t) => t.type === 'terminal');
-      if (terminalTabs.length === 0) {
+      const allTabs = bottomTabsRef.current;
+      if (allTabs.length === 0) {
         const id = `terminal-${Date.now()}`;
         const newBottomTab: BottomTab = { id, type: 'terminal', title: 'Terminal (zsh)' };
         setBottomTabs((prev) => [...prev, newBottomTab]);
         setActiveBottomTabId(id);
         focusActiveTerminal(id);
       } else {
-        const currentActive = bottomTabsRef.current.find((t) => t.id === activeBottomTabIdRef.current);
-        if (!currentActive || currentActive.type !== 'terminal') {
-          setActiveBottomTabId(terminalTabs[0].id);
-          focusActiveTerminal(terminalTabs[0].id);
-        } else {
-          focusActiveTerminal(currentActive.id);
+        const currentActive = allTabs.find((t) => t.id === activeBottomTabIdRef.current) || allTabs[0];
+        if (currentActive.id !== activeBottomTabIdRef.current) {
+          setActiveBottomTabId(currentActive.id);
         }
+        const leafPanes = collectLeafPaneIds(currentActive.rootLayout || { type: 'leaf', id: currentActive.id });
+        const targetPane =
+          focusedPaneIdRef.current && leafPanes.includes(focusedPaneIdRef.current)
+            ? focusedPaneIdRef.current
+            : leafPanes[0] || currentActive.id;
+        focusActiveTerminal(targetPane);
       }
     }
   };
@@ -1595,11 +1627,12 @@ export function App() {
     focusActiveTerminal(id);
   };
 
-  const handleLaunchAgent = useCallback((agent: DetectedAgent, mode?: 'native' | 'acp') => {
+  const handleLaunchAgent = useCallback((agent: DetectedAgent, mode?: 'native' | 'acp', targetCwd?: string) => {
     setIsBottomOpen(true);
     // Explicit mode wins; otherwise infer from agent id (default to ACP for ACP-capable agents)
     const useAcp = mode ? mode === 'acp' : isAcpAgent(agent.id);
     const id = `agent-${agent.id}-${Date.now()}`;
+    const effectiveCwd = targetCwd || workspaceDirRef.current;
     if (useAcp) {
       const acpCount = bottomTabsRef.current.filter((t) => t.agentCommand === `acp:${agent.id}`).length;
       const title = acpCount === 0 ? agent.name : `${agent.name} ${acpCount + 1}`;
@@ -1608,7 +1641,7 @@ export function App() {
         type: 'agent',
         title,
         agentCommand: `acp:${agent.id}`,
-        cwd: workspaceDirRef.current,
+        cwd: effectiveCwd,
       };
       setBottomTabs((prev) => [...prev, newBottomTab]);
       setActiveBottomTabId(id);
@@ -1621,6 +1654,7 @@ export function App() {
       type: 'agent',
       title,
       agentCommand: agent.command,
+      cwd: targetCwd || undefined,
     };
     setBottomTabs((prev) => [...prev, newBottomTab]);
     setActiveBottomTabId(id);
@@ -1768,10 +1802,26 @@ export function App() {
     const cur = tabsRef.current.find((t) => t.id === curActiveId);
     if (!cur) return;
     const contentToSave = editorContentMap.current[cur.id] ?? cur.content;
+    const origToSave = cur.diffOriginalPath
+      ? (editorOriginalContentMap.current[cur.id] ?? cur.diffOriginal ?? '')
+      : undefined;
     const ok = await saveFileContent(cur.path, contentToSave);
-    if (ok) {
+    let okOrig = true;
+    if (cur.diffOriginalPath && origToSave !== undefined) {
+      okOrig = await saveFileContent(cur.diffOriginalPath, origToSave);
+    }
+    if (ok && okOrig) {
       setTabs((prev) =>
-        prev.map((t) => (t.id === curActiveId ? { ...t, content: contentToSave, isDirty: false } : t))
+        prev.map((t) =>
+          t.id === curActiveId
+            ? {
+                ...t,
+                content: contentToSave,
+                ...(cur.diffOriginalPath ? { diffOriginal: origToSave } : {}),
+                isDirty: false,
+              }
+            : t
+        )
       );
       showToast('文件已保存 (Saved)');
     }
@@ -2234,6 +2284,12 @@ export function App() {
             commits={commits}
             plugins={plugins}
             activeView={activeView}
+            sidebarTab={sidebarTab}
+            onChangeSidebarTab={(tab) => {
+              setSidebarTab(tab);
+              localStorage.setItem('aura:sidebarTab', tab);
+              setActiveView('files');
+            }}
             workspaceDir={workspaceDir}
             agentSessions={agentSessions}
             sidebarWidth={sidebarWidth}
@@ -2350,6 +2406,7 @@ export function App() {
               onSelectTab={(t) => setActiveTabId(t.id)}
               onCloseTab={handleCloseTab}
               onChangeContent={handleChangeContent}
+              onChangeOriginalContent={handleChangeOriginalContent}
               onSave={handleSave}
               onQuitNoSave={() => {
                 if (activeTabId) handleCloseTab(activeTabId);

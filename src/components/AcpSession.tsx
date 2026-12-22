@@ -432,14 +432,37 @@ export const AcpSession: React.FC<AcpSessionProps> = ({
     setTimeout(doScroll, 300);
   }, []);
 
+  // 仅在用户主动向上滚动（滚轮上滑、拖动滚动条、触摸、点击历史 turn）时记录时间戳，
+  // 防止拖动 1/2/3 分隔线或异步重排触发的被动 scroll 误把 atBottomRef 置为 false。
+  const lastUserScrollUpAtRef = useRef<number>(0);
+
   // 统一滚动状态更新逻辑：同步 atBottom 与「到底部」按钮显隐，并计算当前视口中浏览的 turn
   const updateScrollState = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const isAtBottom = distance < 40;
-    atBottomRef.current = isAtBottom;
-    setShowJumpBottom(distance > 60);
+
+    if (isAtBottom) {
+      atBottomRef.current = true;
+      setShowJumpBottom(false);
+    } else if (atBottomRef.current) {
+      const isRecentUserScroll = Date.now() - lastUserScrollUpAtRef.current < 450;
+      if (isRecentUserScroll) {
+        atBottomRef.current = false;
+        setShowJumpBottom(distance > 60);
+      } else {
+        // 被动缩放/重排导致的偏移：保持贴底
+        el.scrollTop = el.scrollHeight;
+        setShowJumpBottom(false);
+        if (userTurns.length > 0) {
+          setActiveTurnId(userTurns[userTurns.length - 1].id);
+        }
+        return;
+      }
+    } else {
+      setShowJumpBottom(distance > 60);
+    }
 
     if (userTurns.length > 0) {
       if (isAtBottom) {
@@ -462,6 +485,8 @@ export const AcpSession: React.FC<AcpSessionProps> = ({
   }, [userTurns]);
 
   const handleJumpToTurn = useCallback((turnId: string) => {
+    lastUserScrollUpAtRef.current = Date.now();
+    atBottomRef.current = false;
     setActiveTurnId(turnId);
     const msgEl = document.getElementById(`acp-msg-${turnId}`);
     if (msgEl) {
@@ -485,15 +510,32 @@ export const AcpSession: React.FC<AcpSessionProps> = ({
     updateScrollState();
   }, [updateScrollState]);
 
-  // 监听内容尺寸变化（例如 Markdown 异步排版完成、Mermaid SVG 渲染、代码块展开等）
+  // 监听内容与容器尺寸变化（拖动 1/2/3 分隔线、Markdown 异步排版、Mermaid SVG 渲染等）
   // 只要用户在底部，就自动保持贴底；若不在底部则更新「到底部」按钮显隐
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
+    let rafId: number | null = null;
+    let settleTimer: number | null = null;
+    const pinToBottom = () => {
+      if (!atBottomRef.current || !scrollContainerRef.current) return;
+      const cur = scrollContainerRef.current;
+      cur.scrollTop = cur.scrollHeight;
+      messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+    };
     const ro = new ResizeObserver(() => {
       if (atBottomRef.current) {
-        el.scrollTop = el.scrollHeight;
-        messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+        pinToBottom();
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          pinToBottom();
+        });
+        if (settleTimer !== null) window.clearTimeout(settleTimer);
+        settleTimer = window.setTimeout(() => {
+          settleTimer = null;
+          pinToBottom();
+        }, 160);
       } else {
         updateScrollState();
       }
@@ -502,7 +544,11 @@ export const AcpSession: React.FC<AcpSessionProps> = ({
     for (let i = 0; i < el.children.length; i++) {
       ro.observe(el.children[i]);
     }
-    return () => ro.disconnect();
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      ro.disconnect();
+    };
   }, [messages, updateScrollState]);
 
   // 窗口跨显示器移动 / 缩放时内容高度突变：若用户原本就在底部，重新锚定到底部
@@ -1411,7 +1457,23 @@ export const AcpSession: React.FC<AcpSessionProps> = ({
     <div className="flex flex-col h-full w-full bg-[var(--aura-dock-bg)] text-[var(--aura-text)]" style={{ fontSize: basePx }}>
       {/* Messages */}
       <div className="relative flex-1 min-h-0">
-      <div ref={scrollContainerRef} onScroll={handleMessagesScroll} className="acp-messages-scroll h-full overflow-y-auto p-4 space-y-4 select-text">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleMessagesScroll}
+        onWheel={(e) => {
+          if (e.deltaY < 0) lastUserScrollUpAtRef.current = Date.now();
+        }}
+        onPointerDown={(e) => {
+          const el = scrollContainerRef.current;
+          if (el && e.clientX >= el.getBoundingClientRect().right - 18) {
+            lastUserScrollUpAtRef.current = Date.now();
+          }
+        }}
+        onTouchStart={() => {
+          lastUserScrollUpAtRef.current = Date.now();
+        }}
+        className="acp-messages-scroll h-full overflow-y-auto p-4 space-y-4 select-text"
+      >
         {messages.length === 0 && (
           <div className="flex flex-col items-center justify-center h-full text-[var(--aura-text-muted,#777777)]">
             <Bot size={32} className="mb-2 opacity-50" />

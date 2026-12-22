@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Plus, Terminal, Bot } from 'lucide-react';
-import { DetectedAgent, detectSystemAgents, fetchAcpAgents } from '../services/fileService';
+import { DetectedAgent, detectSystemAgents } from '../services/fileService';
 
 // Official brand icons for AI agents
 export const ClaudeIcon: React.FC<{ size?: number; className?: string }> = ({ size = 16, className = '' }) => (
@@ -86,6 +86,8 @@ interface AgentDropdownMenuProps {
   onRunInstall: (installCmd: string, agentName: string) => void;
   onOpenAddModal?: (mode: 'native' | 'acp') => void;
   onOpenSettings?: () => void;
+  /** Optional fixed viewport coordinates (used when opened from a context menu). */
+  position?: { x: number; y: number };
 }
 
 const DEFAULT_PRESET_AGENTS: DetectedAgent[] = [
@@ -149,9 +151,9 @@ export const AgentDropdownMenu: React.FC<AgentDropdownMenuProps> = ({
   onRunInstall,
   onOpenAddModal,
   onOpenSettings,
+  position,
 }) => {
   const [agents, setAgents] = useState<DetectedAgent[]>(DEFAULT_PRESET_AGENTS);
-  const [agentTab, setAgentTab] = useState<'native' | 'acp'>('native');
   const menuRef = useRef<HTMLDivElement>(null);
 
   const fetchAgents = async () => {
@@ -168,36 +170,10 @@ export const AgentDropdownMenu: React.FC<AgentDropdownMenuProps> = ({
         console.error(e);
       }
 
-      // Merge: builtin presets -> auto-detected -> user config (~/.config/aura/aura.json) -> local custom
+      // Merge: builtin presets -> auto-detected -> local custom
       const map = new Map<string, DetectedAgent>();
       DEFAULT_PRESET_AGENTS.forEach((preset) => map.set(preset.id, { ...preset }));
       data.forEach((agent) => map.set(agent.id, agent));
-
-      // User config from ~/.config/aura/aura.json (agents.acp) overrides same-id entries;
-      // config-only ACP agents are appended as new entries
-      try {
-        const configAcp = await fetchAcpAgents();
-        for (const cfg of configAcp) {
-          if (cfg.enabled === false) {
-            map.delete(cfg.id);
-            continue;
-          }
-          const existing = map.get(cfg.id);
-          map.set(cfg.id, {
-            id: cfg.id,
-            name: cfg.name,
-            command: cfg.command,
-            description: existing?.description || 'ACP agent from ~/.config/aura/aura.json',
-            category: 'acp',
-            is_installed: existing?.is_installed ?? true,
-            install_command: existing?.install_command || '',
-            path: existing?.path ?? null,
-            acp: true,
-          });
-        }
-      } catch (e) {
-        console.error('[AgentDropdownMenu config merge error]', e);
-      }
 
       customAgents.forEach((ca) => map.set(ca.id, ca));
 
@@ -251,13 +227,9 @@ export const AgentDropdownMenu: React.FC<AgentDropdownMenuProps> = ({
 
   if (!isOpen) return null;
 
-  // Only show installed agents — uninstalled ones are hidden
+  // Only show installed native agents (exclude agy-acp)
   const installedAgents = agents.filter((a) => a.is_installed);
-  // Native tab: every installed agent except the agy-acp entry (it lives in ACP tab)
-  const nativeAgents = installedAgents.filter((a) => a.id !== 'agy-acp');
-  // Agent ACP tab for now: agy only
-  const acpAgents = installedAgents.filter((a) => a.id === 'agy-acp');
-  const visibleAgents = agentTab === 'native' ? nativeAgents : acpAgents;
+  const visibleAgents = installedAgents.filter((a) => a.id !== 'agy-acp');
 
   const renderIcon = (agent: DetectedAgent) => {
     // Brand icons first (applies to both built-ins and config entries sharing the id)
@@ -306,59 +278,39 @@ export const AgentDropdownMenu: React.FC<AgentDropdownMenuProps> = ({
 
   const handleAgentClick = (agent: DetectedAgent) => {
     if (agent.is_installed) {
-      onSelectAgent(agent, agentTab);
+      onSelectAgent(agent, 'native');
     } else {
       onRunInstall(agent.install_command, getDisplayName(agent));
     }
   };
+
+  const fixedStyle = position
+    ? {
+        left: `${Math.max(8, Math.min(position.x, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 268))}px`,
+        top: `${Math.max(8, Math.min(position.y, (typeof window !== 'undefined' ? window.innerHeight : 800) - 260))}px`,
+      }
+    : undefined;
 
   return (
     <div
       ref={menuRef}
       data-tauri-no-drag
       style={{
+        ...fixedStyle,
         backgroundColor: 'var(--aura-bg-elevated, var(--aura-card-bg, #252526))',
         borderColor: 'var(--aura-border, rgba(125, 125, 125, 0.25))',
         color: 'var(--aura-text, #cccccc)',
         boxShadow: '0 12px 32px -4px rgba(0, 0, 0, 0.35), 0 4px 12px rgba(0, 0, 0, 0.2)',
       }}
-      className="absolute right-0 top-full mt-1.5 w-[260px] rounded-xl border z-[100] overflow-hidden select-none animate-in fade-in zoom-in-95 duration-100 font-sans p-1.5"
+      className={`${
+        position ? 'fixed z-[120]' : 'absolute right-0 top-full mt-1.5 z-[100]'
+      } w-[260px] rounded-xl border overflow-hidden select-none animate-in fade-in zoom-in-95 duration-100 font-sans p-1.5`}
     >
-      {/* Tabs: Native Agent (default) / Agent ACP */}
-      <div className="flex items-center gap-1 px-1 pb-1.5 mb-1 border-b border-[var(--aura-border,rgba(125,125,125,0.15))] select-none">
-        <button
-          onClick={() => setAgentTab('native')}
-          title="原生 Agent — 直接在终端运行原生二进制"
-          className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
-            agentTab === 'native'
-              ? 'text-[var(--aura-text)] bg-black/10 dark:bg-white/10'
-              : 'text-[var(--aura-text-muted)] hover:text-[var(--aura-text)]'
-          }`}
-        >
-          <Terminal size={11} />
-          <span>原生 Agent</span>
-          <span className="text-[9px] opacity-60 font-normal">{nativeAgents.length}</span>
-        </button>
-        <button
-          onClick={() => setAgentTab('acp')}
-          title="Agent ACP — Agent Client Protocol (JSON-RPC over stdio)"
-          className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
-            agentTab === 'acp'
-              ? 'text-[#4ea8de] bg-[#007acc]/15'
-              : 'text-[var(--aura-text-muted)] hover:text-[#4ea8de]'
-          }`}
-        >
-          <Bot size={11} />
-          <span>Agent ACP</span>
-          <span className="text-[9px] opacity-60 font-normal">{acpAgents.length}</span>
-        </button>
-      </div>
-
       {/* Agents List */}
       <div className="space-y-0.5 min-h-[44px]">
         {visibleAgents.length === 0 && (
           <div className="px-3 py-4 text-center text-[11px] text-[var(--aura-text-muted)]">
-            {agentTab === 'native' ? '未检测到已安装的原生 Agent' : '未检测到已安装的 ACP Agent'}
+            未检测到已安装的原生 Agent
           </div>
         )}
         {visibleAgents.map((agent) => {
@@ -377,9 +329,6 @@ export const AgentDropdownMenu: React.FC<AgentDropdownMenuProps> = ({
                 <span className="truncate font-normal tracking-tight">
                   {displayName}
                 </span>
-                {agentTab === 'acp' && agent.acp && (
-                  <span className="shrink-0 text-[9px] font-mono text-[#4ea8de] bg-[#007acc]/15 rounded px-1 py-0.5">ACP</span>
-                )}
               </div>
             </div>
           );
@@ -389,41 +338,22 @@ export const AgentDropdownMenu: React.FC<AgentDropdownMenuProps> = ({
       {/* Divider */}
       <div className="my-1 border-t border-[var(--aura-border,rgba(125,125,125,0.15))]" />
 
-      {/* Add agents — mode depends on the active tab */}
+      {/* Add agents */}
       <div>
-        {agentTab === 'native' ? (
-          <button
-            onClick={() => {
-              onClose();
-              if (onOpenAddModal) {
-                onOpenAddModal('native');
-              } else if (onOpenSettings) {
-                onOpenSettings();
-              }
-            }}
-            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13.5px] text-[var(--aura-text-muted)] hover:text-[var(--aura-text)] hover:bg-black/5 dark:hover:bg-white/[0.08] active:bg-black/10 dark:active:bg-white/[0.12] transition-colors text-left cursor-pointer"
-          >
-            <Plus size={16} className="text-[var(--aura-text-muted)]" />
-            <span className="font-normal tracking-tight">Add More Agents</span>
-          </button>
-        ) : (
-          <button
-            onClick={() => {
-              onClose();
-              if (onOpenAddModal) {
-                onOpenAddModal('acp');
-              } else if (onOpenSettings) {
-                onOpenSettings();
-              }
-            }}
-            title="Add a new Agent ACP — launched via JSON-RPC over stdio"
-            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13.5px] text-[#4ea8de] hover:bg-[#007acc]/10 active:bg-[#007acc]/15 transition-colors text-left cursor-pointer"
-          >
-            <Bot size={16} className="text-[#4ea8de] shrink-0" />
-            <span className="font-normal tracking-tight">Add Agent ACP</span>
-            <span className="ml-auto text-[9px] font-mono rounded px-1.5 py-0.5 bg-[#007acc]/20 text-[#4ea8de]">ACP</span>
-          </button>
-        )}
+        <button
+          onClick={() => {
+            onClose();
+            if (onOpenAddModal) {
+              onOpenAddModal('native');
+            } else if (onOpenSettings) {
+              onOpenSettings();
+            }
+          }}
+          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13.5px] text-[var(--aura-text-muted)] hover:text-[var(--aura-text)] hover:bg-black/5 dark:hover:bg-white/[0.08] active:bg-black/10 dark:active:bg-white/[0.12] transition-colors text-left cursor-pointer"
+        >
+          <Plus size={16} className="text-[var(--aura-text-muted)]" />
+          <span className="font-normal tracking-tight">Add More Agents</span>
+        </button>
       </div>
     </div>
   );
