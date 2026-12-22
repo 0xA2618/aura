@@ -21,6 +21,7 @@ interface CodeEditorProps {
   onSelectTab: (tab: OpenTab) => void;
   onCloseTab: (tabId: string) => void;
   onChangeContent: (content: string) => void;
+  onChangeOriginalContent?: (content: string) => void;
   onSave: () => void;
   onQuitNoSave: () => void;
   onTogglePlugin?: (id: string) => void;
@@ -181,6 +182,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onSelectTab,
   onCloseTab,
   onChangeContent,
+  onChangeOriginalContent,
   onSave,
   onQuitNoSave,
   onTogglePlugin,
@@ -203,6 +205,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   tabsRef.current = tabs;
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
+  const onChangeContentRef = useRef(onChangeContent);
+  onChangeContentRef.current = onChangeContent;
+  const onChangeOriginalContentRef = useRef(onChangeOriginalContent);
+  onChangeOriginalContentRef.current = onChangeOriginalContent;
 
   const monaco = useMonaco();
   const editorRef = useRef<any>(null);
@@ -223,6 +229,36 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const [diffViewMode, setDiffViewMode] = useState<'split' | 'unified'>('split');
   const [originalDiffText, setOriginalDiffText] = useState<string>('');
   const [diffStats, setDiffStats] = useState<{ added: number; modified: number; deleted: number }>({ added: 0, modified: 0, deleted: 0 });
+  const [diffCompareStatus, setDiffCompareStatus] = useState<{
+    isIdentical: boolean;
+    hunkCount: number;
+    added: number;
+    deleted: number;
+    modified: number;
+  } | null>(null);
+
+  const updateDiffCompareStatus = (origText: string, modText: string) => {
+    if (origText === modText) {
+      setDiffCompareStatus({ isIdentical: true, hunkCount: 0, added: 0, deleted: 0, modified: 0 });
+      return;
+    }
+    const hunks = computePyCharmDiffHunks(origText.split('\n'), modText.split('\n'));
+    let added = 0;
+    let deleted = 0;
+    let modified = 0;
+    for (const h of hunks) {
+      if (h.type === 'add') added += h.modEnd - h.modStart + 1;
+      else if (h.type === 'delete') deleted += h.origEnd - h.origStart + 1;
+      else modified += Math.max(h.origEnd - h.origStart + 1, h.modEnd - h.modStart + 1);
+    }
+    setDiffCompareStatus({
+      isIdentical: hunks.length === 0,
+      hunkCount: hunks.length,
+      added,
+      deleted,
+      modified,
+    });
+  };
   const [editorMenuPos, setEditorMenuPos] = useState<{ x: number; y: number } | null>(null);
 
   // Register built-in diff view toggle handler (invoked via the command system)
@@ -449,17 +485,28 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       if (origModel) monacoInstance.editor.setModelMarkers(origModel, 'typescript', []);
       if (modModel) monacoInstance.editor.setModelMarkers(modModel, 'typescript', []);
 
-      modifiedEditor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyS, () => {
+      const triggerSave = () => {
         onSaveRef.current?.();
         setTimeout(() => {
           updateGitGutterDecorations();
         }, 80);
-      });
+      };
+      modifiedEditor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyS, triggerSave);
+      originalEditor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyS, triggerSave);
     }
 
+    updateDiffCompareStatus(originalEditor.getValue() || '', modifiedEditor.getValue() || '');
+
     modifiedEditor.onDidChangeModelContent(() => {
-      const val = modifiedEditor.getValue();
-      onChangeContent(val || '');
+      const val = modifiedEditor.getValue() || '';
+      onChangeContentRef.current(val);
+      updateDiffCompareStatus(originalEditor.getValue() || '', val);
+    });
+
+    originalEditor.onDidChangeModelContent(() => {
+      const val = originalEditor.getValue() || '';
+      onChangeOriginalContentRef.current?.(val);
+      updateDiffCompareStatus(val, modifiedEditor.getValue() || '');
     });
 
     modifiedEditor.focus();
@@ -473,11 +520,17 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       setIsSplitDiff(true);
       if (activeTab.diffOriginal !== undefined) {
         setOriginalDiffText(activeTab.diffOriginal);
+        updateDiffCompareStatus(activeTab.diffOriginal, activeTab.content || '');
       } else {
         handleOpenSplitDiff();
       }
     } else {
       setIsSplitDiff(false);
+      if (activeTab?.type === 'diff') {
+        updateDiffCompareStatus(activeTab.diffOriginal || '', activeTab.content || '');
+      } else {
+        setDiffCompareStatus(null);
+      }
     }
   }, [activeTab?.id, activeTab?.isSplitDiff, activeTab?.diffViewMode]);
 
@@ -1160,6 +1213,27 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             <div className="flex-shrink-0 px-3 flex items-center relative z-50 gap-2">
               {isDiffActive ? (
                 <div className="flex items-center gap-2">
+                  {/* Live comparison status badge */}
+                  {diffCompareStatus && (
+                    diffCompareStatus.isIdentical ? (
+                      <div
+                        className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 select-none"
+                        title="两侧文件内容完全一致"
+                      >
+                        <CheckCircle2 size={12} />
+                        <span>两边内容一致</span>
+                      </div>
+                    ) : (
+                      <div
+                        className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono bg-amber-500/10 text-amber-400 border border-amber-500/30 select-none"
+                        title={`共 ${diffCompareStatus.hunkCount} 处差异`}
+                      >
+                        <GitCompare size={12} />
+                        <span>内容不一致 (+{diffCompareStatus.added} -{diffCompareStatus.deleted} ~{diffCompareStatus.modified})</span>
+                      </div>
+                    )
+                  )}
+
                   {/* Segmented Switcher for Split / Unified Diff */}
                   <div
                     style={{
@@ -1672,7 +1746,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                   fontSize: fontSize || 14,
                   fontFamily: getEffectiveEditorFont(fontFamily),
                   readOnly: false,
-                  originalEditable: false,
+                  originalEditable: Boolean(activeTab.type === 'diff' && activeTab.diffOriginalPath),
                   renderSideBySide: diffViewMode === 'split',
                   enableSplitViewResizing: true,
                   renderIndicators: true,
