@@ -87,9 +87,10 @@ fn fs_read_dir(dir_path: Option<String>) -> Result<Vec<FileEntry>, String> {
     }
 
     let repo_root = git_root.clone().unwrap_or_else(|| target.clone());
+    let canonical_repo_root = fs::canonicalize(&repo_root).unwrap_or_else(|_| repo_root.clone());
 
     if let Ok(git_out) = Command::new("git")
-        .args(["status", "--porcelain", "-uall", "--ignored"])
+        .args(["-c", "core.quotePath=false", "status", "--porcelain", "-uall", "--ignored"])
         .current_dir(&repo_root)
         .output()
     {
@@ -98,7 +99,14 @@ fn fs_read_dir(dir_path: Option<String>) -> Result<Vec<FileEntry>, String> {
             for line in stdout.lines() {
                 if line.len() >= 3 {
                     let status_flag = &line[..2];
-                    let file_part = line[3..].trim().trim_end_matches('/');
+                    let raw_part = line[3..].trim();
+                    // Handle rename format "old -> new" and optional quotes
+                    let path_part = raw_part
+                        .rsplit(" -> ")
+                        .next()
+                        .unwrap_or(raw_part)
+                        .trim_matches('"')
+                        .trim_end_matches('/');
                     let display_code = if status_flag == "!!" {
                         "IGNORED"
                     } else if status_flag.contains('M') {
@@ -113,8 +121,10 @@ fn fs_read_dir(dir_path: Option<String>) -> Result<Vec<FileEntry>, String> {
                         "M"
                     };
 
-                    let abs_path = repo_root.join(file_part).to_string_lossy().to_string();
+                    let abs_path = repo_root.join(path_part).to_string_lossy().to_string();
                     git_status_map.insert(abs_path, display_code.to_string());
+                    let canon_abs = canonical_repo_root.join(path_part).to_string_lossy().to_string();
+                    git_status_map.entry(canon_abs).or_insert_with(|| display_code.to_string());
                 }
             }
         }
@@ -130,17 +140,42 @@ fn fs_read_dir(dir_path: Option<String>) -> Result<Vec<FileEntry>, String> {
         let path = entry.path().to_string_lossy().to_string();
 
         let mut git_status = git_status_map.get(&path).cloned();
-        if git_status.is_none() {
+        if git_status.is_none() && is_dir {
             for (p, status) in &git_status_map {
                 if p == &path || p.starts_with(&format!("{}/", path)) {
-                    if is_dir {
-                        if status == "IGNORED" {
-                            if git_status.is_none() {
-                                git_status = Some("IGNORED".to_string());
-                            }
-                        } else {
-                            git_status = Some(status.clone());
-                            break;
+                    if status == "IGNORED" {
+                        if git_status.is_none() {
+                            git_status = Some("IGNORED".to_string());
+                        }
+                    } else {
+                        git_status = Some(status.clone());
+                        break;
+                    }
+                }
+            }
+            // If parent directory is not a git repo, check if this child directory is itself a git repo with changes
+            if git_status.is_none() && git_root.is_none() && entry.path().join(".git").exists() {
+                if let Ok(sub_out) = Command::new("git")
+                    .args(["status", "--porcelain"])
+                    .current_dir(entry.path())
+                    .output()
+                {
+                    if sub_out.status.success() {
+                        let sub_stdout = String::from_utf8_lossy(&sub_out.stdout);
+                        if let Some(first_line) = sub_stdout.lines().find(|l| l.len() >= 2) {
+                            let flag = &first_line[..2];
+                            let code = if flag.contains('M') {
+                                "M"
+                            } else if flag.contains('A') {
+                                "A"
+                            } else if flag.contains('D') {
+                                "D"
+                            } else if flag.contains('?') {
+                                "U"
+                            } else {
+                                "M"
+                            };
+                            git_status = Some(code.to_string());
                         }
                     }
                 }
@@ -606,25 +641,54 @@ pub struct GitLineChange {
 
 #[tauri::command]
 fn git_get_head_content(workspace: Option<String>, file_path: String) -> Result<String, String> {
-    let target = match workspace {
+    let abs_file = PathBuf::from(&file_path);
+    let fallback_dir = match workspace {
         Some(p) if !p.is_empty() && Path::new(&p).exists() => PathBuf::from(p),
         _ => std::env::current_dir().map_err(|e| e.to_string())?,
     };
 
-    let rel_path = if Path::new(&file_path).is_absolute() {
-        if let Ok(rel) = Path::new(&file_path).strip_prefix(&target) {
-            rel.to_string_lossy().to_string()
+    // Always resolve the actual git repository root from the file's own directory first,
+    // so files inside nested git repos or outside the current workspace still resolve HEAD accurately.
+    let probe_dir = if abs_file.is_absolute() {
+        abs_file
+            .parent()
+            .filter(|p| p.exists())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| fallback_dir.clone())
+    } else {
+        fallback_dir.clone()
+    };
+
+    let repo_root = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(&probe_dir)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or(fallback_dir);
+
+    let canonical_root = fs::canonicalize(&repo_root).unwrap_or_else(|_| repo_root.clone());
+    let canonical_file = fs::canonicalize(&abs_file).unwrap_or_else(|_| abs_file.clone());
+
+    let rel_path = if canonical_file.is_absolute() {
+        if let Ok(rel) = canonical_file.strip_prefix(&canonical_root) {
+            rel.to_string_lossy().replace('\\', "/")
+        } else if let Ok(rel) = abs_file.strip_prefix(&repo_root) {
+            rel.to_string_lossy().replace('\\', "/")
         } else {
             file_path.clone()
         }
     } else {
-        file_path.clone()
+        file_path.replace('\\', "/")
     };
 
     let spec = format!("HEAD:{}", rel_path);
     let output = Command::new("git")
         .args(["show", &spec])
-        .current_dir(&target)
+        .current_dir(&repo_root)
         .output();
 
     match output {
