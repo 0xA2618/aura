@@ -111,6 +111,8 @@ interface SidebarProps {
   onSelectProject?: (projectDir: string) => void;
   /** Command registry (built-in + plugin contributions). Optional for backwards compatibility. */
   registry?: CommandRegistry;
+  /** Set of file paths with unsaved modifications in open editor tabs. */
+  dirtyPaths?: Set<string>;
   /** Whether a file has been selected as the base for "Compare with Selected". */
   hasSelectedForCompare?: boolean;
   /** Report explorer context snapshot upward (used by the Command Palette). */
@@ -155,6 +157,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
   onSelectProject,
   registry,
+  dirtyPaths,
   hasSelectedForCompare = false,
   onContextChange,
   onExecuteCommand,
@@ -1328,6 +1331,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           const isSelected = selectedPaths.has(item.path) || selectedItem?.path === item.path;
           const isRenaming = inlineRenameItem?.path === item.path;
           const isDragOver = dragOverPath === item.path;
+          const isDirtyItem = Boolean(
+            dirtyPaths &&
+              dirtyPaths.size > 0 &&
+              (dirtyPaths.has(item.path) ||
+                (isDir && Array.from(dirtyPaths).some((dp) => dp.startsWith(`${item.path}/`))))
+          );
+          const effectiveGitStatus = isDirtyItem ? 'M' : item.gitStatus;
 
           return (
             <div key={item.path}>
@@ -1498,16 +1508,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       pointerEvents: 'none',
                       userSelect: 'none',
                       WebkitUserSelect: 'none',
-                      color: item.gitStatus === 'IGNORED'
+                      color: effectiveGitStatus === 'IGNORED'
                         ? '#888888'
-                        : item.gitStatus === 'M'
+                        : effectiveGitStatus === 'M'
                         ? '#cca700'
-                        : item.gitStatus === 'U' || item.gitStatus === 'A'
+                        : effectiveGitStatus === 'U' || effectiveGitStatus === 'A'
                         ? '#4d8721'
-                        : item.gitStatus === 'D'
+                        : effectiveGitStatus === 'D'
                         ? '#ef4444'
                         : undefined,
-                      opacity: item.gitStatus === 'IGNORED' ? 0.65 : undefined,
+                      opacity: effectiveGitStatus === 'IGNORED' ? 0.65 : undefined,
                       fontSize: `${fontSize}px`,
                     }}
                     className="flex-1 truncate font-sans tracking-normal"
@@ -1516,23 +1526,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </span>
                 )}
 
-                {item.gitStatus && item.gitStatus !== 'IGNORED' && (
+                {effectiveGitStatus && effectiveGitStatus !== 'IGNORED' && (
                   <span className="flex items-center gap-1 select-none flex-shrink-0 pr-1">
                     {isDir ? (
                       <span
                         style={{
                           backgroundColor:
-                            item.gitStatus === 'M'
+                            effectiveGitStatus === 'M'
                               ? '#cca700'
-                              : item.gitStatus === 'U' || item.gitStatus === 'A'
+                              : effectiveGitStatus === 'U' || effectiveGitStatus === 'A'
                               ? '#73a84e'
                               : '#ef4444',
                         }}
                         className="w-2 h-2 rounded-full inline-block shadow-2xs"
                         title={
-                          item.gitStatus === 'M'
+                          effectiveGitStatus === 'M'
                             ? '子文件有修改 (Modified)'
-                            : item.gitStatus === 'U' || item.gitStatus === 'A'
+                            : effectiveGitStatus === 'U' || effectiveGitStatus === 'A'
                             ? '子文件有新增 (Untracked/Added)'
                             : '子文件有删除 (Deleted)'
                         }
@@ -1541,15 +1551,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <span
                         style={{
                           color:
-                            item.gitStatus === 'M'
+                            effectiveGitStatus === 'M'
                               ? '#cca700'
-                              : item.gitStatus === 'U' || item.gitStatus === 'A'
+                              : effectiveGitStatus === 'U' || effectiveGitStatus === 'A'
                               ? '#4d8721'
                               : '#ef4444',
                         }}
                         className="text-[11px] font-mono font-bold"
                       >
-                        {item.gitStatus}
+                        {effectiveGitStatus}
                       </span>
                     )}
                   </span>
