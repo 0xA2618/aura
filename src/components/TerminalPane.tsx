@@ -34,9 +34,9 @@ const DEFAULT_FALLBACK_FONTS = '"Apple Color Emoji", "Segoe UI Emoji", "Noto Col
 export const getEffectiveTerminalFont = (customFont?: string) => {
   if (customFont && customFont.trim()) {
     const clean = customFont.trim().replace(/^['"]|['"]$/g, '');
-    return `"${clean}", "JetBrains Mono", "Hack Nerd Font", Menlo, Monaco, ${DEFAULT_FALLBACK_FONTS}`;
+    return `"${clean}", "MesloLGS Nerd Font", "MesloLGM Nerd Font", "JetBrains Mono", "Hack Nerd Font", Menlo, Monaco, ${DEFAULT_FALLBACK_FONTS}`;
   }
-  return `"JetBrains Mono", "Hack Nerd Font Mono", "Hack Nerd Font", Menlo, Monaco, "Courier New", ${DEFAULT_FALLBACK_FONTS}`;
+  return `"MesloLGS Nerd Font", "MesloLGM Nerd Font", "JetBrains Mono", "Hack Nerd Font Mono", "Hack Nerd Font", Menlo, Monaco, "Courier New", ${DEFAULT_FALLBACK_FONTS}`;
 };
 
 export const TerminalPane = React.memo<TerminalPaneProps>(

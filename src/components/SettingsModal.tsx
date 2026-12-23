@@ -222,7 +222,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [pluginSearchQuery]);
 
   const FONT_PRESETS = [
-    { label: 'JetBrains Mono (Recommended)', value: 'JetBrains Mono' },
+    { label: 'MesloLGS Nerd Font (Recommended)', value: 'MesloLGS Nerd Font' },
+    { label: 'MesloLGM Nerd Font', value: 'MesloLGM Nerd Font' },
+    { label: 'JetBrains Mono', value: 'JetBrains Mono' },
     { label: 'Fira Code (Ligatures)', value: 'Fira Code' },
     { label: 'Hack Nerd Font (Icons)', value: 'Hack Nerd Font' },
     { label: 'SF Mono (Apple SF Mono)', value: 'SF Mono' },
@@ -233,13 +235,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   ];
 
   const [fontFamily, setFontFamily] = useState<string>(() => {
-    const saved = localStorage.getItem('aura:editorFontFamily') || localStorage.getItem('aura:terminalFontFamily') || 'JetBrains Mono';
-    const isPreset = ['JetBrains Mono', 'Fira Code', 'Hack Nerd Font', 'SF Mono', 'Menlo', 'Cascadia Code', 'PingFang SC'].includes(saved);
+    const saved = localStorage.getItem('aura:editorFontFamily') || localStorage.getItem('aura:terminalFontFamily') || 'MesloLGS Nerd Font';
+    const isPreset = ['MesloLGS Nerd Font', 'MesloLGM Nerd Font', 'JetBrains Mono', 'Fira Code', 'Hack Nerd Font', 'SF Mono', 'Menlo', 'Cascadia Code', 'PingFang SC'].includes(saved);
     return isPreset ? saved : 'Custom';
   });
   const [customFont, setCustomFont] = useState<string>(() => {
     const saved = localStorage.getItem('aura:editorFontFamily') || localStorage.getItem('aura:terminalFontFamily') || '';
-    const isPreset = ['JetBrains Mono', 'Fira Code', 'Hack Nerd Font', 'SF Mono', 'Menlo', 'Cascadia Code', 'PingFang SC'].includes(saved);
+    const isPreset = ['MesloLGS Nerd Font', 'MesloLGM Nerd Font', 'JetBrains Mono', 'Fira Code', 'Hack Nerd Font', 'SF Mono', 'Menlo', 'Cascadia Code', 'PingFang SC'].includes(saved);
     return isPreset ? '' : saved;
   });
 

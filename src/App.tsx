@@ -576,10 +576,10 @@ export function App() {
     return Number(localStorage.getItem('aura:terminalFontSize') || '13.5');
   });
   const [editorFontFamily, setEditorFontFamily] = useState<string>(() => {
-    return localStorage.getItem('aura:editorFontFamily') || 'JetBrains Mono';
+    return localStorage.getItem('aura:editorFontFamily') || 'MesloLGS Nerd Font';
   });
   const [terminalFontFamily, setTerminalFontFamily] = useState<string>(() => {
-    return localStorage.getItem('aura:terminalFontFamily') || 'JetBrains Mono';
+    return localStorage.getItem('aura:terminalFontFamily') || 'MesloLGS Nerd Font';
   });
 
   const [acpStatusMap, setAcpStatusMap] = useState<Record<string, AcpConnStatus>>({});
@@ -2504,9 +2504,9 @@ export function App() {
           setSidebarFontSize(updatedSidebarSize);
           const updatedTermSize = Number(localStorage.getItem('aura:terminalFontSize') || '13.5');
           setTerminalFontSize(updatedTermSize);
-          const updatedEditorFont = localStorage.getItem('aura:editorFontFamily') || 'JetBrains Mono';
+          const updatedEditorFont = localStorage.getItem('aura:editorFontFamily') || 'MesloLGS Nerd Font';
           setEditorFontFamily(updatedEditorFont);
-          const updatedTermFont = localStorage.getItem('aura:terminalFontFamily') || 'JetBrains Mono';
+          const updatedTermFont = localStorage.getItem('aura:terminalFontFamily') || 'MesloLGS Nerd Font';
           setTerminalFontFamily(updatedTermFont);
           if (msg) showToast(msg);
         }}
