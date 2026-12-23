@@ -478,44 +478,107 @@ export const Sidebar: React.FC<SidebarProps> = ({
     y: number;
     group: { projectPath: string; projectName: string; isCurrent: boolean };
   } | null>(null);
+  const projectContextMenuElRef = useRef<HTMLDivElement>(null);
+  const sessionContextMenuElRef = useRef<HTMLDivElement>(null);
+  const sessionTabContextMenuElRef = useRef<HTMLDivElement>(null);
+  const [selectedProjectKeys, setSelectedProjectKeys] = useState<Set<string>>(new Set());
   const [sessionToDelete, setSessionToDelete] = useState<AgentSessionItem | null>(null);
-  const [projectToDelete, setProjectToDelete] = useState<{ projectPath: string; projectName: string } | null>(null);
+  const [projectsToDelete, setProjectsToDelete] = useState<{ projectPath: string; projectName: string }[] | null>(null);
 
-  const handleConfirmDeleteProject = (group: { projectPath: string; projectName: string }) => {
-    const key = group.projectPath || group.projectName;
-    const normKey = normalizePath(key);
+  const clampMenuToViewport = (el: HTMLDivElement | null, rawX: number, rawY: number) => {
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const pad = 8;
+    const x = Math.max(pad, Math.min(rawX, window.innerWidth - rect.width - pad));
+    let y = rawY;
+    if (y + rect.height > window.innerHeight - pad) {
+      y = rawY - rect.height >= pad
+        ? rawY - rect.height
+        : Math.max(pad, window.innerHeight - rect.height - pad);
+    }
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+    el.style.visibility = 'visible';
+  };
+
+  useLayoutEffect(() => {
+    if (projectContextMenu) {
+      clampMenuToViewport(projectContextMenuElRef.current, projectContextMenu.x, projectContextMenu.y);
+    }
+  }, [projectContextMenu]);
+
+  useLayoutEffect(() => {
+    if (sessionContextMenu) {
+      clampMenuToViewport(sessionContextMenuElRef.current, sessionContextMenu.x, sessionContextMenu.y);
+    }
+  }, [sessionContextMenu]);
+
+  useLayoutEffect(() => {
+    if (sessionTabContextMenu) {
+      clampMenuToViewport(sessionTabContextMenuElRef.current, sessionTabContextMenu.x, sessionTabContextMenu.y);
+    }
+  }, [sessionTabContextMenu]);
+
+  // Clear multi-selected Session project folders when left-clicking outside them
+  useEffect(() => {
+    if (selectedProjectKeys.size === 0) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (
+        target.closest('[data-session-project-item="true"]') ||
+        target.closest('[data-project-context-menu="true"]')
+      ) {
+        return;
+      }
+      setSelectedProjectKeys(new Set());
+    };
+    window.addEventListener('mousedown', handleOutside, true);
+    return () => window.removeEventListener('mousedown', handleOutside, true);
+  }, [selectedProjectKeys.size]);
+
+  const handleConfirmDeleteProjects = (groups: { projectPath: string; projectName: string }[]) => {
+    if (!groups.length) return;
     setDeletedProjects((prev) => {
-      const next = prev.includes(key) ? prev : [...prev, key, group.projectName];
+      const next = [...prev];
+      for (const g of groups) {
+        const key = g.projectPath || g.projectName;
+        if (key && !next.includes(key)) next.push(key);
+        if (g.projectName && !next.includes(g.projectName)) next.push(g.projectName);
+      }
       localStorage.setItem('aura:deletedProjects', JSON.stringify(next));
       return next;
     });
-    if (normKey) {
+    const normKeys = new Set(groups.map((g) => normalizePath(g.projectPath || g.projectName)).filter(Boolean));
+    if (normKeys.size > 0) {
       setLoadedProjects((prev) => {
-        const next = prev.filter((p) => normalizePath(p) !== normKey);
+        const next = prev.filter((p) => !normKeys.has(normalizePath(p)));
         if (next.length !== prev.length) {
           localStorage.setItem('aura:loadedSessionProjects', JSON.stringify(next));
         }
         return next;
       });
     }
+    setSelectedProjectKeys(new Set());
   };
 
   useEffect(() => {
-    if (!projectToDelete) return;
+    if (!projectsToDelete) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        setProjectToDelete(null);
+        setProjectsToDelete(null);
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        const p = projectToDelete;
-        setProjectToDelete(null);
-        handleConfirmDeleteProject(p);
+        const list = projectsToDelete;
+        setProjectsToDelete(null);
+        handleConfirmDeleteProjects(list);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [projectToDelete]);
+  }, [projectsToDelete]);
 
   useEffect(() => {
     if (!sessionToDelete) return;
@@ -1753,6 +1816,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {projectGroups.map((group, idx) => {
               const isProjCollapsed = !expandedProjects[group.projectPath];
               const pKey = group.projectPath || group.projectName;
+              const isProjSelected = selectedProjectKeys.has(pKey);
               const isFav = favoriteProjects.includes(pKey) || favoriteProjects.includes(group.projectName);
               const prevGroup = idx > 0 ? projectGroups[idx - 1] : null;
               const prevIsFav = prevGroup
@@ -1768,23 +1832,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   )}
                   <div className="mb-1">
                     <div
-                      onClick={() => handleProjectClick(group)}
+                      data-session-project-item="true"
+                      onClick={(e) => {
+                        if (e.metaKey || e.ctrlKey) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setSelectedProjectKeys((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(pKey)) {
+                              next.delete(pKey);
+                            } else {
+                              next.add(pKey);
+                            }
+                            return next;
+                          });
+                          return;
+                        }
+                        if (selectedProjectKeys.size > 0) {
+                          setSelectedProjectKeys(new Set());
+                        }
+                        handleProjectClick(group);
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
+                        if (!selectedProjectKeys.has(pKey)) {
+                          setSelectedProjectKeys(new Set());
+                        }
                         setProjectContextMenu({
                           x: e.clientX,
                           y: e.clientY,
                           group,
                         });
                       }}
-                      style={{ fontSize: `${fontSize}px` }}
-                      className={`flex items-center justify-between px-2 py-1 rounded cursor-pointer select-none transition-colors group/proj ${
-                        group.isCurrent
-                          ? 'bg-[var(--aura-accent,#007acc)]/10 text-[var(--aura-accent,#007acc)] font-medium'
-                          : 'text-[var(--aura-text-muted)] hover:text-[var(--aura-text)] hover:bg-black/5 dark:hover:bg-white/5'
+                      style={{
+                        fontSize: `${fontSize}px`,
+                        backgroundColor: isProjSelected ? 'rgba(0, 122, 204, 0.22)' : undefined,
+                      }}
+                      className={`flex items-center justify-between px-2 py-1 rounded cursor-pointer select-none transition-colors group/proj border ${
+                        isProjSelected
+                          ? 'border-[#007acc]/60 text-[var(--aura-text)] font-medium'
+                          : group.isCurrent
+                          ? 'border-transparent bg-[var(--aura-accent,#007acc)]/10 text-[var(--aura-accent,#007acc)] font-medium'
+                          : 'border-transparent text-[var(--aura-text-muted)] hover:text-[var(--aura-text)] hover:bg-black/5 dark:hover:bg-white/5'
                       }`}
-                      title={`点击展开/折叠会话列表，右键弹出选项: ${group.projectPath || group.projectName}`}
+                      title={`点击展开/折叠，Cmd+点击多选，右键弹出选项: ${group.projectPath || group.projectName}`}
                     >
                       <div className="flex items-center gap-1.5 min-w-0 flex-1">
                         <span
@@ -2765,9 +2857,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {sessionTabContextMenu && (
         <div
+          key={`session-tab-menu:${sessionTabContextMenu.x}:${sessionTabContextMenu.y}`}
+          ref={sessionTabContextMenuElRef}
           style={{
             top: `${sessionTabContextMenu.y}px`,
             left: `${sessionTabContextMenu.x}px`,
+            visibility: 'hidden',
             backgroundColor: 'var(--aura-card-bg, #252526)',
             borderColor: 'var(--aura-border, #454545)',
             color: 'var(--aura-text, #cccccc)',
@@ -3043,14 +3138,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Session Item Right-Click Context Menu */}
       {sessionContextMenu && (
         <div
+          key={`session-menu:${sessionContextMenu.session.id}:${sessionContextMenu.x}:${sessionContextMenu.y}`}
+          ref={sessionContextMenuElRef}
           style={{
             top: `${sessionContextMenu.y}px`,
             left: `${sessionContextMenu.x}px`,
+            visibility: 'hidden',
             backgroundColor: 'var(--aura-card-bg, #252526)',
             borderColor: 'var(--aura-border, #454545)',
             color: 'var(--aura-text, #cccccc)',
           }}
-          className="fixed z-[160] w-32 border rounded-lg shadow-2xl py-1 text-xs select-none animate-in fade-in duration-75"
+          className="fixed z-[160] w-36 border rounded-lg shadow-2xl py-1 text-xs select-none"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="py-0.5">
@@ -3091,45 +3189,58 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {/* Project Item Right-Click Context Menu */}
-      {projectContextMenu && (
-        <div
-          style={{
-            top: `${projectContextMenu.y}px`,
-            left: `${projectContextMenu.x}px`,
-            backgroundColor: 'var(--aura-card-bg, #252526)',
-            borderColor: 'var(--aura-border, #454545)',
-            color: 'var(--aura-text, #cccccc)',
-          }}
-          className="fixed z-[160] w-32 border rounded-lg shadow-2xl py-1 text-xs select-none animate-in fade-in duration-75"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="py-0.5">
-            <div
-              onClick={() => {
-                const g = projectContextMenu.group;
-                setProjectContextMenu(null);
-                const dir = g.projectPath || g.projectName;
-                navigator.clipboard?.writeText(dir).catch(() => {});
-              }}
-              className="flex items-center justify-between px-3 py-1.5 hover:bg-[var(--aura-accent,#007acc)]/20 hover:text-[var(--aura-accent,#007acc)] cursor-pointer transition-colors"
-              title="复制项目路径 (Copy Path)"
-            >
-              <span>Copy Path</span>
-            </div>
-            <div
-              onClick={() => {
-                const g = projectContextMenu.group;
-                setProjectContextMenu(null);
-                setProjectToDelete(g);
-              }}
-              className="flex items-center justify-between px-3 py-1.5 hover:bg-red-500/20 hover:text-red-400 cursor-pointer transition-colors text-red-400"
-              title="从列表中隐藏项目名称（不删除底层会话记录）"
-            >
-              <span>Del</span>
+      {projectContextMenu && (() => {
+        const curKey = projectContextMenu.group.projectPath || projectContextMenu.group.projectName;
+        const multiTargets =
+          selectedProjectKeys.size > 1 && selectedProjectKeys.has(curKey)
+            ? projectGroups.filter((g) => selectedProjectKeys.has(g.projectPath || g.projectName))
+            : [projectContextMenu.group];
+        const isMulti = multiTargets.length > 1;
+        return (
+          <div
+            key={`project-menu:${curKey}:${projectContextMenu.x}:${projectContextMenu.y}`}
+            ref={projectContextMenuElRef}
+            data-project-context-menu="true"
+            style={{
+              top: `${projectContextMenu.y}px`,
+              left: `${projectContextMenu.x}px`,
+              visibility: 'hidden',
+              backgroundColor: 'var(--aura-card-bg, #252526)',
+              borderColor: 'var(--aura-border, #454545)',
+              color: 'var(--aura-text, #cccccc)',
+            }}
+            className="fixed z-[160] w-36 border rounded-lg shadow-2xl py-1 text-xs select-none"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="py-0.5">
+              {!isMulti && (
+                <div
+                  onClick={() => {
+                    const g = projectContextMenu.group;
+                    setProjectContextMenu(null);
+                    const dir = g.projectPath || g.projectName;
+                    navigator.clipboard?.writeText(dir).catch(() => {});
+                  }}
+                  className="flex items-center justify-between px-3 py-1.5 hover:bg-[var(--aura-accent,#007acc)]/20 hover:text-[var(--aura-accent,#007acc)] cursor-pointer transition-colors"
+                  title="Copy Path"
+                >
+                  <span>Copy Path</span>
+                </div>
+              )}
+              <div
+                onClick={() => {
+                  setProjectContextMenu(null);
+                  setProjectsToDelete(multiTargets);
+                }}
+                className="flex items-center justify-between px-3 py-1.5 hover:bg-red-500/20 hover:text-red-400 cursor-pointer transition-colors text-red-400"
+                title="Remove from Session list"
+              >
+                <span>{isMulti ? `Remove (${multiTargets.length})` : 'Remove'}</span>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Session Delete Confirmation Modal */}
       {sessionToDelete && (
@@ -3192,11 +3303,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* Project Remove Confirmation Modal (二次确认，不删数据库) */}
-      {projectToDelete && (
+      {/* Minimalist Project Remove Confirmation Modal */}
+      {projectsToDelete && projectsToDelete.length > 0 && (
         <div
-          className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[200] p-4 select-none animate-in fade-in duration-100"
-          onClick={() => setProjectToDelete(null)}
+          className="fixed inset-0 bg-black/45 backdrop-blur-[1px] flex items-center justify-center z-[200] p-4 select-none"
+          onClick={() => setProjectsToDelete(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -3205,42 +3316,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
               borderColor: 'var(--aura-border, #454545)',
               color: 'var(--aura-text, #cccccc)',
             }}
-            className="w-full max-w-sm border rounded-xl shadow-2xl p-5 space-y-4 font-sans animate-in zoom-in-95 duration-100"
+            className="w-[320px] max-w-[90vw] border rounded-xl shadow-2xl p-4 space-y-3 font-sans"
           >
-            <div className="flex items-start gap-3">
-              <div className="p-2 rounded-lg bg-red-500/10 text-red-400 flex-shrink-0 mt-0.5">
-                <Trash2 size={18} />
+            <div className="space-y-1">
+              <div className="font-semibold text-[13px] text-[var(--aura-text)]">
+                {projectsToDelete.length === 1
+                  ? `Remove "${projectsToDelete[0].projectName}"?`
+                  : `Remove ${projectsToDelete.length} projects?`}
               </div>
-              <div className="space-y-1.5 min-w-0 flex-1">
-                <h4 className="font-semibold text-sm text-[var(--aura-text)]">
-                  Remove Project from List?
-                </h4>
-                <p className="text-xs text-[var(--aura-text-muted)] leading-relaxed">
-                  Are you sure you want to remove project <span className="font-medium text-[var(--aura-text)] truncate inline-block max-w-[200px] align-bottom">"{projectToDelete.projectName}"</span> from the list?
-                </p>
-                <p className="text-[11px] text-amber-400/90 leading-relaxed bg-amber-500/10 p-2 rounded-md border border-amber-500/20">
-                  Note: This only removes the project from this view without deleting sessions in the database. It will reload automatically when reopened.
-                </p>
-              </div>
+              {projectsToDelete.length > 1 && (
+                <div className="text-[11px] text-[var(--aura-text-muted)] truncate">
+                  {projectsToDelete.map((p) => p.projectName).join(', ')}
+                </div>
+              )}
             </div>
 
-            <div className="flex justify-end gap-2 pt-1">
+            <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setProjectToDelete(null)}
-                className="px-3 py-1.5 text-xs text-[var(--aura-text-muted)] hover:text-[var(--aura-text)] rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                onClick={() => setProjectsToDelete(null)}
+                style={{ borderColor: 'var(--aura-border, #454545)' }}
+                className="px-2.5 py-1 text-xs rounded-md border text-[var(--aura-text-muted)] hover:text-[var(--aura-text)] hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer"
               >
-                Cancel (Esc)
+                Cancel
               </button>
               <button
                 type="button"
                 autoFocus
                 onClick={() => {
-                  const p = projectToDelete;
-                  setProjectToDelete(null);
-                  handleConfirmDeleteProject(p);
+                  const list = projectsToDelete;
+                  setProjectsToDelete(null);
+                  handleConfirmDeleteProjects(list);
                 }}
-                className="px-3.5 py-1.5 text-xs text-white rounded-lg font-medium shadow-xs bg-red-600 hover:bg-red-700 active:scale-95 transition-all cursor-pointer"
+                className="px-3 py-1 text-xs text-white rounded-md font-medium bg-red-600 hover:bg-red-700 transition-colors cursor-pointer"
               >
                 Remove
               </button>
