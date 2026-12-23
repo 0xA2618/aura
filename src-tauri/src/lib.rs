@@ -274,28 +274,33 @@ fn fs_open_in_finder(target_path: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn fs_pick_workspace() -> Result<Option<String>, String> {
+async fn fs_pick_workspace() -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     {
-        let script = r#"tell application "System Events"
-            activate
-            set chosenFolder to choose folder with prompt "Select Workspace Folder"
-            POSIX path of chosenFolder
-        end tell"#;
+        tauri::async_runtime::spawn_blocking(|| {
+            // Invoke StandardAdditions `choose folder` directly without `tell application "System Events"`
+            // so macOS Automation/TCC permission is not required (works in both `tauri dev` and bundled apps).
+            let script = r#"POSIX path of (choose folder with prompt "Select Workspace Folder")"#;
 
-        let output = Command::new("osascript")
-            .arg("-e")
-            .arg(script)
-            .output()
-            .map_err(|e| e.to_string())?;
+            let output = Command::new("osascript")
+                .arg("-e")
+                .arg(script)
+                .output()
+                .map_err(|e| e.to_string())?;
 
-        if output.status.success() {
-            let path = String::from_utf8_lossy(&output.stdout).trim().trim_end_matches('/').to_string();
-            if !path.is_empty() {
-                return Ok(Some(path));
+            if output.status.success() {
+                let path = String::from_utf8_lossy(&output.stdout)
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string();
+                if !path.is_empty() {
+                    return Ok(Some(path));
+                }
             }
-        }
-        Ok(None)
+            Ok(None)
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
     #[cfg(not(target_os = "macos"))]
     {
