@@ -1823,6 +1823,7 @@ export function App() {
             : t
         )
       );
+      window.dispatchEvent(new CustomEvent('aura:fs-changed'));
       showToast('文件已保存 (Saved)');
     }
   }, []);
@@ -2236,6 +2237,10 @@ export function App() {
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || null;
   const activeBottomTab = bottomTabs.find((t) => t.id === activeBottomTabId) || bottomTabs[0];
+  const dirtyPaths = useMemo(
+    () => new Set(tabs.filter((t) => t.isDirty && t.path).map((t) => t.path)),
+    [tabs]
+  );
 
   return (
     <div
@@ -2325,6 +2330,7 @@ export function App() {
         }}
             onOpenSettings={() => setIsSettingsOpen(true)}
             registry={registry}
+            dirtyPaths={dirtyPaths}
             hasSelectedForCompare={Boolean(compareAnchorFile)}
             onContextChange={setContextSnapshot}
             onExecuteCommand={handleExecuteCommand}

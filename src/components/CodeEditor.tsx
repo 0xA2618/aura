@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Editor, { DiffEditor, useMonaco } from '@monaco-editor/react';
 import { OpenTab, PluginManifest, ContextSnapshot } from '../types';
-import { X, FileCode, Puzzle, Download, Star, ShieldCheck, CheckCircle2, ChevronDown, ChevronRight, ChevronLeft, ListTree, Code, Eye, Network, PanelRightClose, PanelRightOpen, GitCompare, Columns, Rows, MoreHorizontal } from 'lucide-react';
+import { X, FileCode, Puzzle, Download, Star, ShieldCheck, CheckCircle2, ChevronDown, ChevronRight, ChevronLeft, ListTree, Code, Eye, Network, PanelRightClose, PanelRightOpen, GitCompare, Columns, Rows, MoreHorizontal, ArrowUp, ArrowDown } from 'lucide-react';
 import { THEMES } from '../services/themeService';
 import { PLUGIN_LOGOS } from '../services/pluginLogos';
 import { CommandRegistry } from '../services/commandRegistry';
@@ -433,16 +433,52 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     if (initialFileSnapshotRef.current[activeTab.path] === undefined) {
       initialFileSnapshotRef.current[activeTab.path] = activeTab.content;
     }
+    // Capture latest unsaved content from the live Monaco editor before switching to DiffEditor
+    if (editorRef.current && activeTab.type !== 'diff') {
+      const liveVal = editorRef.current.getValue();
+      if (typeof liveVal === 'string' && liveVal !== activeTab.content) {
+        activeTab.content = liveVal;
+        onChangeContent(liveVal);
+      }
+    }
     let head = gitHeadContentRef.current[activeTab.path];
-    if (head === undefined) {
+    if (!head) {
       head = await fetchGitHeadContent(activeTab.path, workspaceDir);
       gitHeadContentRef.current[activeTab.path] = head;
     }
-    const base = (head && head.trim() !== '') ? head : initialFileSnapshotRef.current[activeTab.path] || '';
+    const base = head && head.length > 0 ? head : (initialFileSnapshotRef.current[activeTab.path] ?? '');
+    activeTab.viewMode = 'editor';
+    activeTab.isSplitDiff = true;
+    activeTab.diffOriginal = base;
     setOriginalDiffText(base);
     setIsSplitDiff(true);
     setDiffViewMode('split');
     setIsModeMenuOpen(false);
+  };
+
+  const handleNavigateDiff = (direction: 'prev' | 'next') => {
+    const diffEd = diffEditorRef.current;
+    if (!diffEd) return;
+    if (typeof diffEd.goToDiff === 'function') {
+      diffEd.goToDiff(direction === 'next' ? 'next' : 'previous');
+      return;
+    }
+    const changes = diffEd.getLineChanges?.() || [];
+    if (changes.length === 0) return;
+    const modEd = diffEd.getModifiedEditor?.();
+    if (!modEd) return;
+    const curLine = modEd.getPosition?.()?.lineNumber || 1;
+    const lines = changes.map((c: any) => Math.max(1, c.modifiedStartLineNumber || c.originalStartLineNumber || 1));
+    let target = lines[0];
+    if (direction === 'next') {
+      target = lines.find((l: number) => l > curLine) ?? lines[0];
+    } else {
+      const prevs = lines.filter((l: number) => l < curLine);
+      target = prevs.length > 0 ? prevs[prevs.length - 1] : lines[lines.length - 1];
+    }
+    modEd.setPosition({ lineNumber: target, column: 1 });
+    modEd.revealLineInCenter(target);
+    modEd.focus();
   };
 
   const handleCloseSplitDiff = () => {
@@ -465,8 +501,31 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     const modifiedEditor = diffEditor.getModifiedEditor();
     const originalEditor = diffEditor.getOriginalEditor();
 
-    originalEditor.updateOptions({ renderValidationDecorations: 'off' });
-    modifiedEditor.updateOptions({ renderValidationDecorations: 'off' });
+    originalEditor.updateOptions({
+      renderValidationDecorations: 'off',
+      wordWrap: 'off',
+      scrollbar: { horizontal: 'auto', horizontalScrollbarSize: 10 },
+    });
+    modifiedEditor.updateOptions({
+      renderValidationDecorations: 'off',
+      wordWrap: 'off',
+      scrollbar: { horizontal: 'auto', horizontalScrollbarSize: 10 },
+    });
+
+    // Bidirectional horizontal scroll sync between left (original) and right (modified) panes
+    let syncingHorizontal = false;
+    originalEditor.onDidScrollChange((e: any) => {
+      if (!e.scrollLeftChanged || syncingHorizontal) return;
+      syncingHorizontal = true;
+      modifiedEditor.setScrollLeft(e.scrollLeft);
+      syncingHorizontal = false;
+    });
+    modifiedEditor.onDidScrollChange((e: any) => {
+      if (!e.scrollLeftChanged || syncingHorizontal) return;
+      syncingHorizontal = true;
+      originalEditor.setScrollLeft(e.scrollLeft);
+      syncingHorizontal = false;
+    });
 
     if (monacoInstance) {
       if (monacoInstance.languages?.typescript) {
@@ -1209,146 +1268,162 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             activeTabIsExtension: false,
           };
 
+          const hasFileModifications = Boolean(
+            diffStats.added > 0 ||
+            diffStats.modified > 0 ||
+            diffStats.deleted > 0 ||
+            activeTab.isDirty
+          );
+          const currentModeLabel =
+            activeTab.viewMode === 'markdown-preview'
+              ? 'Markdown Preview Enhanced'
+              : activeTab.viewMode === 'markmap'
+              ? 'Markmap Mind Map'
+              : isDiffActive
+              ? 'Split Diff'
+              : 'Text Editor (Vim)';
+          const CurrentModeIcon =
+            activeTab.viewMode === 'markdown-preview'
+              ? Eye
+              : activeTab.viewMode === 'markmap'
+              ? Network
+              : isDiffActive
+              ? GitCompare
+              : Code;
+
           return (
-            <div className="flex-shrink-0 px-3 flex items-center relative z-50 gap-2">
+            <div className="flex-shrink-0 px-2 flex items-center relative z-50 gap-1.5">
               {isDiffActive ? (
-                <div className="flex items-center gap-2">
-                  {/* Live comparison status badge */}
+                <div className="flex items-center gap-1.5">
+                  {/* Compact live comparison status + prev/next diff navigation */}
                   {diffCompareStatus && (
                     diffCompareStatus.isIdentical ? (
                       <div
-                        className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 select-none"
-                        title="两侧文件内容完全一致"
+                        className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 select-none"
+                        title="Both sides are identical"
                       >
                         <CheckCircle2 size={12} />
-                        <span>两边内容一致</span>
+                        <span>Identical</span>
                       </div>
                     ) : (
-                      <div
-                        className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono bg-amber-500/10 text-amber-400 border border-amber-500/30 select-none"
-                        title={`共 ${diffCompareStatus.hunkCount} 处差异`}
-                      >
-                        <GitCompare size={12} />
-                        <span>内容不一致 (+{diffCompareStatus.added} -{diffCompareStatus.deleted} ~{diffCompareStatus.modified})</span>
+                      <div className="flex items-center gap-1">
+                        <div
+                          className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-mono bg-amber-500/10 text-amber-500 border border-amber-500/30 select-none"
+                          title={`${diffCompareStatus.hunkCount} difference(s): +${diffCompareStatus.added} -${diffCompareStatus.deleted} ~${diffCompareStatus.modified}`}
+                        >
+                          <span>+{diffCompareStatus.added} -{diffCompareStatus.deleted} ~{diffCompareStatus.modified}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleNavigateDiff('prev')}
+                          style={{ backgroundColor: 'var(--aura-card-bg)', borderColor: 'var(--aura-border)' }}
+                          className="p-1 rounded border text-[var(--aura-text-muted)] hover:text-[var(--aura-text)] hover:border-[#007acc] transition-colors cursor-pointer"
+                          title="Previous Difference"
+                        >
+                          <ArrowUp size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleNavigateDiff('next')}
+                          style={{ backgroundColor: 'var(--aura-card-bg)', borderColor: 'var(--aura-border)' }}
+                          className="p-1 rounded border text-[var(--aura-text-muted)] hover:text-[var(--aura-text)] hover:border-[#007acc] transition-colors cursor-pointer"
+                          title="Next Difference"
+                        >
+                          <ArrowDown size={12} />
+                        </button>
                       </div>
                     )
                   )}
 
-                  {/* Segmented Switcher for Split / Unified Diff */}
+                  {/* Compact Split / Unified Diff icon toggle */}
                   <div
                     style={{
                       backgroundColor: 'var(--aura-card-bg)',
                       borderColor: 'var(--aura-border)',
                     }}
-                    className="flex items-center rounded border p-0.5 text-xs font-medium shadow-xs"
+                    className="flex items-center rounded border p-0.5"
                   >
                     <button
                       type="button"
                       onClick={() => setDiffViewMode('split')}
-                      className={`flex items-center gap-1 px-2 py-0.5 rounded transition-colors cursor-pointer ${
+                      className={`p-1 rounded transition-colors cursor-pointer ${
                         diffViewMode === 'split'
-                          ? 'bg-[#007acc] text-white font-semibold shadow-xs'
+                          ? 'bg-[#007acc] text-white'
                           : 'text-[var(--aura-text-muted)] hover:text-[var(--aura-text)]'
                       }`}
-                      title="左右分栏对比 (Side-by-Side Diff)"
+                      title="Side-by-Side Diff"
                     >
                       <Columns size={12} />
-                      <span>Split</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setDiffViewMode('unified')}
-                      className={`flex items-center gap-1 px-2 py-0.5 rounded transition-colors cursor-pointer ${
+                      className={`p-1 rounded transition-colors cursor-pointer ${
                         diffViewMode === 'unified'
-                          ? 'bg-[#007acc] text-white font-semibold shadow-xs'
+                          ? 'bg-[#007acc] text-white'
                           : 'text-[var(--aura-text-muted)] hover:text-[var(--aura-text)]'
                       }`}
-                      title="单栏行内对比 (Unified Inline Diff)"
+                      title="Inline Diff"
                     >
                       <Rows size={12} />
-                      <span>Unified</span>
                     </button>
                   </div>
 
-                  {/* Mode Switcher */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsModeMenuOpen(!isModeMenuOpen);
-                    }}
-                    style={{
-                      backgroundColor: 'var(--aura-card-bg)',
-                      borderColor: 'var(--aura-border)',
-                      color: 'var(--aura-text)',
-                    }}
-                    className="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded border shadow-xs hover:border-[#007acc] transition-colors font-medium cursor-pointer"
-                  >
-                    <span>
-                      {activeTab.viewMode === 'markdown-preview'
-                        ? 'Markdown Preview Enhanced'
-                        : activeTab.viewMode === 'markmap'
-                        ? 'Markmap Mind Map'
-                        : 'Diff Comparison'}
-                    </span>
-                    <ChevronDown size={13} className="text-gray-400" />
-                  </button>
+                  {/* Toggle off Diff (for normal files in split diff) */}
+                  {!isDiffTab && (
+                    <button
+                      type="button"
+                      onClick={handleCloseSplitDiff}
+                      style={{
+                        backgroundColor: 'color-mix(in srgb, var(--aura-accent, #007acc) 16%, transparent)',
+                        borderColor: 'var(--aura-accent, #007acc)',
+                        color: 'var(--aura-accent, #007acc)',
+                      }}
+                      className="p-1.5 rounded border transition-colors cursor-pointer"
+                      title="Exit Diff View"
+                    >
+                      <GitCompare size={13} />
+                    </button>
+                  )}
                 </div>
               ) : (
-                <>
-                  {/* Code Diff info badge */}
-                  {(diffStats.added > 0 || diffStats.modified > 0 || diffStats.deleted > 0) && (
-                    <div
-                      onClick={handleOpenSplitDiff}
-                      className="flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono cursor-pointer transition-colors bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 border border-amber-500/30 select-none shadow-xs"
-                      title="代码差异 (Code Diff): 点击切换左右分栏对比"
-                    >
-                      <GitCompare size={12} />
-                      <span>Code Diff: +{diffStats.added} -{diffStats.deleted} ~{diffStats.modified}</span>
-                    </div>
-                  )}
-
-                  {/* Split Diff / Side-by-Side Diff button */}
+                hasFileModifications && (
                   <button
                     type="button"
                     onClick={handleOpenSplitDiff}
                     style={{
                       backgroundColor: 'var(--aura-card-bg)',
                       borderColor: 'var(--aura-border)',
-                      color: 'var(--aura-text)',
                     }}
-                    className="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded border shadow-xs hover:border-[#007acc] transition-colors font-medium cursor-pointer"
-                    title="Side-by-side code diff comparison (Split Diff)"
+                    className="relative p-1.5 rounded border shadow-xs text-amber-500 hover:border-[#007acc] hover:text-[#007acc] transition-colors cursor-pointer"
+                    title={`Open Side-by-Side Diff (+${diffStats.added} -${diffStats.deleted} ~${diffStats.modified})`}
                   >
-                    <GitCompare size={13} className="text-gray-400" />
-                    <span>Split Diff</span>
+                    <GitCompare size={13} />
+                    <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-amber-500" />
                   </button>
-
-                  {/* Mode Switcher */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsModeMenuOpen(!isModeMenuOpen);
-                    }}
-                    style={{
-                      backgroundColor: 'var(--aura-card-bg)',
-                      borderColor: 'var(--aura-border)',
-                      color: 'var(--aura-text)',
-                    }}
-                    className="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded border shadow-xs hover:border-[#007acc] transition-colors font-medium cursor-pointer"
-                  >
-                    <span>
-                      {activeTab.viewMode === 'markdown-preview'
-                        ? 'Markdown Preview Enhanced'
-                        : activeTab.viewMode === 'markmap'
-                        ? 'Markmap Mind Map'
-                        : 'Text Editor (Vim)'}
-                    </span>
-                    <ChevronDown size={13} className="text-gray-400" />
-                  </button>
-                </>
+                )
               )}
+
+              {/* Compact View Mode Icon Switcher (click to open dropdown) */}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsModeMenuOpen(!isModeMenuOpen);
+                }}
+                style={{
+                  backgroundColor: isModeMenuOpen
+                    ? 'color-mix(in srgb, var(--aura-accent, #007acc) 16%, transparent)'
+                    : 'var(--aura-card-bg)',
+                  borderColor: isModeMenuOpen ? 'var(--aura-accent, #007acc)' : 'var(--aura-border)',
+                  color: isModeMenuOpen ? 'var(--aura-accent, #007acc)' : 'var(--aura-text)',
+                }}
+                className="flex items-center gap-0.5 p-1.5 rounded border shadow-xs hover:border-[#007acc] transition-colors cursor-pointer"
+                title={`View Mode: ${currentModeLabel} (Click to switch)`}
+              >
+                <CurrentModeIcon size={13} />
+                <ChevronDown size={11} className="text-[var(--aura-text-muted)]" />
+              </button>
 
               {/* More Actions: editor/title command contributions */}
               {registry && registry.getMenuItems('editor/title', editorSnapshot).length > 0 && (
@@ -1446,7 +1521,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                       <div
                         onClick={() => {
                           activeTab.viewMode = 'markdown-preview';
-                          onSelectTab({ ...activeTab });
+                          activeTab.isSplitDiff = false;
+                          setIsSplitDiff(false);
+                          onSelectTab({ ...activeTab, viewMode: 'markdown-preview', isSplitDiff: false });
                           setIsModeMenuOpen(false);
                         }}
                         className={`flex items-center gap-2 px-3 py-1.5 hover:bg-[#007acc]/20 cursor-pointer ${
@@ -1460,7 +1537,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                       <div
                         onClick={() => {
                           activeTab.viewMode = 'markmap';
-                          onSelectTab({ ...activeTab });
+                          activeTab.isSplitDiff = false;
+                          setIsSplitDiff(false);
+                          onSelectTab({ ...activeTab, viewMode: 'markmap', isSplitDiff: false });
                           setIsModeMenuOpen(false);
                         }}
                         className={`flex items-center gap-2 px-3 py-1.5 hover:bg-[#007acc]/20 cursor-pointer ${
@@ -1758,8 +1837,12 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                   scrollBeyondLastLine: false,
                   smoothScrolling: true,
                   minimap: { enabled: true, scale: 0.75 },
-                  diffWordWrap: 'on',
-                  wordWrap: 'on',
+                  diffWordWrap: 'off',
+                  wordWrap: 'off',
+                  scrollbar: {
+                    horizontal: 'auto',
+                    horizontalScrollbarSize: 10,
+                  },
                   automaticLayout: true,
                   hideUnchangedRegions: {
                     enabled: true,
